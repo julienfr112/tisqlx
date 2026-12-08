@@ -4,13 +4,6 @@ Known open items. Priority: **P1** is a real bug or a hole in a guarantee, **P2*
 doing soon, **P3** is nice to have. The [Done](#done) section lists what was completed and where
 it is tested.
 
-## Housekeeping
-
-- [ ] **P2: Confirm the `audit`, `cluster` and `rawkv` CI jobs are green.** The other jobs
-  are; `audit` and `cluster` failed and were changed, `rawkv` is new
-  ([TESTING.md § CI](TESTING.md#ci)). Trigger the `cluster` job by hand ("Run workflow"): it
-  otherwise runs only nightly.
-
 ## Correctness
 
 - [ ] **P3: A cancelled run on a borrowed connection keeps the migration lock until reused.**
@@ -84,6 +77,9 @@ it is tested.
   Retries after a dropped TiKV connection and after a leader transfer (`NotLeader`) are
   implemented but not tested; testing them needs a playground with 3 TiKV and a
   `pd-ctl operator add transfer-leader`.
+  Splitting a batch TiKV refuses as too large is tested against a fake TiKV only: the default
+  playground accepts 12 MiB answers, so a live test needs a TiKV config with smaller limits
+  (`raft-entry-max-size`, `server.max-grpc-send-msg-len`).
 
 ## Ideas (TiDB-specific)
 
@@ -224,6 +220,21 @@ were fixed by inspection only.
   `quoted_strings_read_back_in_both_backslash_modes`.
 - **Date and time text with extra fields** (`1:02:03:04`, `2026-01-02-03`) is an error instead
   of being truncated: unit `parse_datetime_text`, `time_round_trip`.
+- **RawKV region cache keeps the newer region:** a lagging PD answer or `EpochNotMatch` hint
+  no longer replaces a region split or merged since (epoch `version`, and `conf_ver` within
+  one region): unit `insert_refuses_an_older_epoch`.
+- **RawKV retries an unreachable PD** (region and store lookups) within
+  `Config::retry_deadline` instead of failing on the first PD hiccup, and finds a new PD leader
+  among the members `GetMembers` reported, not only the configured endpoints: unit (fake PD)
+  `a_pd_outage_is_retried_within_the_deadline`, `a_new_leader_is_found_among_members_not_configured`.
+- **RawKV retries PD calls only on transport errors:** another gRPC code (a cluster-ID
+  mismatch) returns at once and keeps the leader: unit `an_answer_is_not_retried_as_a_leader_failure`,
+  `grpc::tests::transport_failures`.
+- **RawKV batches TiKV refuses as too large** (`RaftEntryTooLarge`, gRPC message size) are
+  resent in halves down to single keys: unit (fake TiKV) `too_large_batches_are_halved`,
+  `a_too_large_single_key_fails`, `grpc::tests::too_large`.
+- **RawKV docs:** a resent `compare_and_swap` may already have been applied (`swapped: false`
+  with `previous == Some(new)`): rustdoc on `compare_and_swap` and `RawClient`, docs/how-to.md.
 
 **Macros and offline data**
 - **Tuple `FromRow` fields count only the columns read:** a `skip` or `flatten` field no longer
@@ -292,6 +303,10 @@ were fixed by inspection only.
 - **`migrate revert --all`,** and the output of a failed revert: `tisqlx-cli/tests/cli.rs`.
 
 **Test infrastructure**
+- **Every CI job is green:** `audit` since serde_json 1.0.157, `cluster` (nightly), and
+  `rawkv` once its tiup components are downloaded up front, with retries
+  (`scripts/tidb.sh rawkv-install`): the tiup mirror sometimes serves a `root.json` that
+  fails its signature check.
 - **Cluster tier** (`make db-cluster test-cluster`, see [TESTING.md](TESTING.md)): TiFlash
   reads, DDL on one node with a cached statement on the other, stale reads returning old data,
   and pessimistic lock-wait timeouts. The `resource-group` option and pool recovery after

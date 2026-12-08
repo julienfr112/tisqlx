@@ -397,13 +397,19 @@ atomic.compare_and_swap("app/counter", Some(b"1".to_vec()), "2").await?;
 - **Routing:** each request goes to the leader of the region that holds its key. Regions and
   stores come from PD and are cached. `NotLeader`, `EpochNotMatch` (splits and merges),
   `RegionNotFound`, `ServerIsBusy` and unreachable stores refresh the cache and retry, for up
-  to `Config::retry_deadline` (20 s). Batches are grouped by region and sent concurrently, at
-  most 2048 keys or 2 MiB per request. Scans and range deletes walk the regions in order.
+  to `Config::retry_deadline` (20 s); so does an unreachable PD, whose leader is looked up
+  among all the members PD reported, not only the endpoints given. Batches are grouped by
+  region and sent concurrently, at most 2048 keys or 2 MiB per request; a request TiKV refuses
+  as too large is split in halves, down to one key. Scans and range deletes walk the regions
+  in order.
 - **Not transactional:** a batch over several regions is several writes, and some can land
   while others fail.
 - **CAS:** TiKV keeps a compare-and-swap atomic only against writes that are also marked "for
   CAS". Every client that writes those keys must use `with_atomic_for_cas()`, which marks all
-  its puts and deletes. `delete_range` isn't available in that mode.
+  its puts and deletes. `delete_range` isn't available in that mode. A CAS the client resent
+  (after a timeout or a leader change) may have been applied by the first attempt: then it
+  reports `swapped: false` with `previous` equal to the new value. Read the key, or make the
+  new value unique, when that matters.
 - **TTL** needs `storage.enable-ttl = true` (API V1TTL), which kvproto documents as RawKV only:
   not for a cluster that also runs TiDB. A plain V1 TiKV rejects TTL requests.
 - **Next to TiDB** (API V1, the default): raw keys share the key space with TiDB's data, whose

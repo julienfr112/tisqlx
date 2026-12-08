@@ -1484,6 +1484,7 @@ name = "tisqlx-rawkv"
 version = "0.3.0"
 dependencies = [
  "futures-util",
+ "h2",
  "log",
  "prost",
  "thiserror",

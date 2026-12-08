@@ -17,6 +17,8 @@ prost.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+# The fake PD/TiKV of the unit tests (already in the tree through tonic).
+h2 = "0.4"
 
 [lints]
 workspace = true

@@ -41,6 +41,18 @@ impl RegionInfo {
             .or_else(|| self.meta.peers.first().cloned())
     }
 
+    fn epoch(&self) -> (u64, u64) {
+        self.meta.region_epoch.as_ref().map_or((0, 0), |e| (e.version, e.conf_ver))
+    }
+
+    /// True if `self` is a later state of the key range than `other`. `version` grows with
+    /// every split and merge, so it orders any two overlapping regions; `conf_ver` (membership
+    /// changes) only orders two states of one region.
+    fn is_newer_than(&self, other: &RegionInfo) -> bool {
+        let ((v, c), (ov, oc)) = (self.epoch(), other.epoch());
+        v > ov || (self.id() == other.id() && c > oc)
+    }
+
     fn overlaps(&self, other: &RegionInfo) -> bool {
         let starts_before_other_ends = other.end_key().is_empty() || self.start_key() < other.end_key();
         let ends_after_other_starts = self.end_key().is_empty() || self.end_key() > other.start_key();
@@ -49,8 +61,8 @@ impl RegionInfo {
 }
 
 /// The regions the client knows, keyed by start key. Entries never overlap: inserting a
-/// region evicts every cached region it overlaps (they are older or newer versions of the
-/// same key range, and the newer one wins on the next error anyway).
+/// region evicts every cached region it overlaps, unless one of them is newer (see
+/// [`RegionCache::insert`]).
 #[derive(Debug, Default)]
 pub(crate) struct RegionCache {
     by_start: BTreeMap<Vec<u8>, RegionInfo>,
@@ -64,13 +76,20 @@ impl RegionCache {
         region.contains(key).then_some(region)
     }
 
-    pub fn insert(&mut self, region: RegionInfo) {
+    /// Caches `region`, evicting the entries it overlaps. Refused (false) if one of them is
+    /// newer: a PD answer or an `EpochNotMatch` hint can lag behind what the cache already
+    /// learned, and must not bring back a range that was split or merged since.
+    pub fn insert(&mut self, region: RegionInfo) -> bool {
         let stale: Vec<Vec<u8>> = self
             .by_start
             .iter()
             .filter(|(_, r)| r.overlaps(&region) || r.id() == region.id())
             .map(|(start, _)| start.clone())
             .collect();
+        if stale.iter().any(|start| self.by_start[start].is_newer_than(&region)) {
+            log::debug!("not caching region {}: the cache has a newer one", region.id());
+            return false;
+        }
         for start in stale {
             if let Some(r) = self.by_start.remove(&start) {
                 self.start_of.remove(&r.id());
@@ -78,6 +97,7 @@ impl RegionCache {
         }
         self.start_of.insert(region.id(), region.meta.start_key.clone());
         self.by_start.insert(region.meta.start_key.clone(), region);
+        true
     }
 
     pub fn invalidate(&mut self, region_id: u64) {
@@ -183,6 +203,35 @@ mod tests {
         assert_eq!(c.locate(b"y").map(RegionInfo::id), Some(1));
         c.invalidate(1);
         assert_eq!(c.len(), 0);
+    }
+
+    fn with_epoch(mut r: RegionInfo, version: u64, conf_ver: u64) -> RegionInfo {
+        r.meta.region_epoch = Some(metapb::RegionEpoch { conf_ver, version });
+        r
+    }
+
+    #[test]
+    fn insert_refuses_an_older_epoch() {
+        let mut c = RegionCache::default();
+        // [, m) split into [, g) and [g, m), both at version 2.
+        assert!(c.insert(with_epoch(region(1, b"", b"g"), 2, 1)));
+        assert!(c.insert(with_epoch(region(3, b"g", b"m"), 2, 1)));
+        // A lagging PD answer for the pre-split region must not evict them.
+        assert!(!c.insert(with_epoch(region(1, b"", b"m"), 1, 1)));
+        assert_eq!(c.locate(b"h").map(RegionInfo::id), Some(3));
+        assert_eq!(c.len(), 2);
+        // Same region, older membership.
+        assert!(c.insert(with_epoch(region(5, b"x", b"z"), 1, 3)));
+        assert!(!c.insert(with_epoch(region(5, b"x", b"z"), 1, 2)));
+        assert_eq!(c.len(), 3);
+        // Equal and newer epochs replace.
+        assert!(c.insert(with_epoch(region(5, b"x", b"z"), 1, 3)));
+        assert!(c.insert(with_epoch(region(5, b"x", b"z"), 1, 4)));
+        // A merge (higher version) covering everything wins.
+        assert!(c.insert(with_epoch(region(9, b"", b""), 3, 1)));
+        assert_eq!(c.len(), 1);
+        // conf_ver orders the states of one region only, not two different regions.
+        assert!(c.insert(with_epoch(region(1, b"", b"g"), 3, 0)));
     }
 
     #[test]
