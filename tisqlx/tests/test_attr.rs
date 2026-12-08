@@ -37,3 +37,25 @@ mod needs_database_url {
     #[ignore = "needs DATABASE_URL (make test-live)"]
     async fn without_a_pool() {}
 }
+
+/// Two runs of one test against the same server: the second waits for the first instead of
+/// dropping its database (two CI jobs sharing a server).
+#[test]
+#[ignore = "needs DATABASE_URL (make test-live)"]
+fn concurrent_runs_of_a_test_do_not_collide() {
+    let run = |delay_ms: u64| {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            tisqlx::testing::run("test_attr::concurrent", None, &[], |pool| async move {
+                tisqlx::raw_sql("CREATE TABLE t (id INT PRIMARY KEY)").execute(&pool).await.unwrap();
+                tisqlx::raw_sql("INSERT INTO t VALUES (1)").execute(&pool).await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                let n: i64 = tisqlx::query_scalar("SELECT COUNT(*) FROM t").fetch_one(&pool).await.unwrap();
+                assert_eq!(n, 1);
+            })
+        })
+    };
+    let (a, b) = (run(0), run(200));
+    a.join().unwrap();
+    b.join().unwrap();
+}

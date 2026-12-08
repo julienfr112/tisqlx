@@ -311,7 +311,9 @@ tisqlx prepare --check                # fail if the offline query data is stale
 - **`prepare`** runs `cargo check --workspace --all-targets`. Arguments after `--` go to
   `cargo check`: with `-p`/`--package` or `--exclude` only those packages are checked, and
   the other packages' files in `.tisqlx/` are kept. `--manifest-path` selects another
-  workspace.
+  workspace. Queries compiled only with a feature that is off look unused and are removed:
+  pass the features after `--` (`tisqlx prepare -- --all-features`). Line endings in
+  `.tisqlx/` don't count, so a Windows checkout with `core.autocrlf` is not stale.
 
 ## TiDB primitives
 

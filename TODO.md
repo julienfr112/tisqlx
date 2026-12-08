@@ -255,6 +255,16 @@ were fixed by inspection only.
 - **(no test)** `describe` times out after 30 s; `query_file!` normalises CRLF, so its offline
   data matches on every OS; the offline lookup stops at the workspace root (the directory with
   `Cargo.lock`).
+- **Concurrent runs of a `#[tisqlx::test]`** against one server take turns (a `GET_LOCK` per
+  test database) instead of dropping each other's database: live (`tisqlx/tests/test_attr.rs`)
+  `concurrent_runs_of_a_test_do_not_collide`.
+- **A repeated derive attribute is an error** (`rename`, `rename_all`, `default`, `skip`,
+  `flatten`, `json`, `try_from`), not "the last one wins": UI `repeated_attrs`.
+- **Expansions are fully path-qualified** (`Ok`, `Err`, `drop` were not): `tisqlx/tests/hygiene.rs`
+  compiles every macro with the prelude names shadowed.
+- **`prepare` ignores line endings** in `.tisqlx/` (a Windows checkout is not stale): unit
+  `line_endings_do_not_make_data_stale`. When it removes stale queries without feature flags,
+  it says that queries behind a disabled feature count as unused **(no test)**.
 
 **Session time zones** (`tisqlx-core/src/tz.rs`)
 - Zone data comes from jiff with the system tzdata (bundled only on Windows). Around DST

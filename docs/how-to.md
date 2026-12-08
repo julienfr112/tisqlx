@@ -268,7 +268,9 @@ async fn lists_posts(pool: tisqlx::Pool) {
   embedded at compile time, so editing one rebuilds the tests that use it.
 - **The database:** each test gets its own (`_tisqlx_test_<name>_<hash>`) on the server named
   by `DATABASE_URL`. It is recreated at the start of each run and dropped when the test
-  returns. If the test panics, it is left in place so you can inspect it.
+  returns. If the test panics, it is left in place so you can inspect it. Two runs of the same
+  test against one server (two CI jobs, say) take turns: each holds a server lock named after
+  the database while it runs.
 - **`DATABASE_URL` at run time** comes from the environment only: the test binary does not
   read `.env`, unlike the macros at compile time.
 

@@ -1,0 +1,23 @@
+error: `rename` given twice
+ --> tests/ui/repeated_attrs.rs:6:28
+  |
+6 |     #[tisqlx(rename = "a", rename = "b")]
+  |                            ^^^^^^^^^^^^
+
+error: `default` given twice
+  --> tests/ui/repeated_attrs.rs:13:14
+   |
+13 |     #[tisqlx(default)]
+   |              ^^^^^^^
+
+error: `rename_all` given twice
+  --> tests/ui/repeated_attrs.rs:19:10
+   |
+19 | #[tisqlx(rename_all = "camelCase")]
+   |          ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `rename` given twice
+  --> tests/ui/repeated_attrs.rs:26:28
+   |
+26 |     #[tisqlx(rename = "x", rename = "y")]
+   |                            ^^^^^^^^^^^^
