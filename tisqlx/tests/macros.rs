@@ -391,3 +391,15 @@ async fn bind_arguments_of_compatible_types() {
     .unwrap();
     tx.rollback().await.unwrap();
 }
+
+/// Tuple fields are read by position, counting only the fields that read a column.
+#[derive(Debug, FromRow)]
+struct SkipFirst(#[tisqlx(skip)] Option<String>, i64, i64);
+
+#[tokio::test]
+#[ignore = "needs a TiDB: run with `make test-live`"]
+async fn tuple_positions_skip_fields_without_a_column() {
+    let Some(pool) = pool().await else { return };
+    let row: SkipFirst = tisqlx::query_as("SELECT 7, 8").fetch_one(&pool).await.unwrap();
+    assert_eq!((row.0, row.1, row.2), (None, 7, 8));
+}

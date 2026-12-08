@@ -62,6 +62,7 @@ pub struct ConnectOptions {
     pub(crate) database: Option<String>,
     pub(crate) ssl_mode: SslMode,
     pub(crate) ssl_ca: Option<PathBuf>,
+    pub(crate) enable_cleartext_plugin: bool,
     pub(crate) statement_cache_capacity: usize,
     pub(crate) timezone: Option<String>,
     pub(crate) require_tidb: bool,
@@ -108,6 +109,7 @@ impl ConnectOptions {
             database: None,
             ssl_mode: SslMode::default(),
             ssl_ca: None,
+            enable_cleartext_plugin: false,
             statement_cache_capacity: 100,
             timezone: Some("+00:00".into()),
             require_tidb: true,
@@ -187,6 +189,15 @@ impl ConnectOptions {
     pub fn ssl_ca(mut self, path: impl Into<PathBuf>) -> Self {
         self.ssl_ca = Some(path.into());
         self.tls_config = Arc::default();
+        self
+    }
+
+    /// Allow the `mysql_clear_password` plugin (LDAP and token accounts) over TLS whose
+    /// certificate is not verified (`Preferred`, `Required`). Default `false`: there, a
+    /// man in the middle could ask for the password itself. Over a Unix socket or verified TLS
+    /// (`VerifyCa`, `VerifyIdentity`) it is always allowed, and over plain TCP never.
+    pub fn enable_cleartext_plugin(mut self, enable: bool) -> Self {
+        self.enable_cleartext_plugin = enable;
         self
     }
 
@@ -313,6 +324,10 @@ impl FromStr for ConnectOptions {
             match &*k {
                 "ssl-mode" => opts.ssl_mode = v.parse()?,
                 "ssl-ca" => opts.ssl_ca = Some(PathBuf::from(v)),
+                "enable-cleartext-plugin" => {
+                    opts.enable_cleartext_plugin =
+                        v.parse().map_err(|_| Error::config("invalid enable-cleartext-plugin"))?
+                }
                 "statement-cache-capacity" => {
                     opts.statement_cache_capacity =
                         v.parse().map_err(|_| Error::config("invalid statement-cache-capacity"))?

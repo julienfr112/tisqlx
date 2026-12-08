@@ -50,6 +50,7 @@ What tisqlx accepts and what it does, by area. For how to use it, see the
 |---|---|---|
 | `ssl-mode` | `preferred` | `disabled`, `preferred`, `required`, `verify-ca` or `verify-identity` |
 | `ssl-ca` | webpki roots | PEM file of CA certificates for the two `verify-*` modes |
+| `enable-cleartext-plugin` | `false` | allow `mysql_clear_password` over TLS that isn't verified (see [Authentication and TLS](#authentication-and-tls)) |
 | `socket` | | path of a Unix socket to use instead of TCP |
 | `connect-timeout` | `30` | seconds, at least 1 |
 | `timezone` | `+00:00` | session `time_zone`; `server` keeps the server's (see [Time zones](#time-zones)) |
@@ -72,6 +73,14 @@ UTF-8. A `+` is a literal plus (`timezone=+08:00`), not a space.
 of failing with "access denied". The default `ssl-mode=preferred` uses TLS whenever the server
 offers it. `preferred` and `required` encrypt without verifying the certificate, `verify-ca`
 verifies its chain, and `verify-identity` also its host name. Use `verify-identity` for TiDB Cloud.
+
+`preferred` and `required` stop passive eavesdropping, not a man in the middle: an
+unverified server can ask for `caching_sha2_password` full authentication and receive the
+password. Over a network you don't trust, use `verify-ca` or `verify-identity`.
+
+`mysql_clear_password` (LDAP and token accounts) sends the password as is. tisqlx sends it
+over a Unix socket or verified TLS, over `preferred`/`required` TLS only with
+`enable-cleartext-plugin=true`, and never over plain TCP.
 
 ## Pool options
 

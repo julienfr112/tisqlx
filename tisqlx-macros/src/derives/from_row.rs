@@ -35,7 +35,9 @@ pub fn expand_derive_from_row(input: &DeriveInput) -> syn::Result<TokenStream> {
 
     let build = |fields: &Fields, predicates: &mut Vec<TokenStream>| -> syn::Result<Vec<TokenStream>> {
         let mut out = Vec::new();
-        for (i, field) in fields.iter().enumerate() {
+        // A tuple field's column: `skip` and `flatten` fields read no column of their own.
+        let mut position = 0usize;
+        for field in fields.iter() {
             let attrs = field_attrs(&field.attrs)?;
             let ty = &field.ty;
             if let Some(rename) = &attrs.rename
@@ -58,8 +60,14 @@ pub fn expand_derive_from_row(input: &DeriveInput) -> syn::Result<TokenStream> {
                         .unwrap_or_else(|| container.rename_all.map_or(name.clone(), |r| r.apply(&name)));
                     quote!(#column)
                 }
-                None => quote!(#i),
+                None => {
+                    let i = position;
+                    quote!(#i)
+                }
             };
+            if !attrs.skip && !attrs.flatten {
+                position += 1;
+            }
             let combined = [
                 ("skip", attrs.skip),
                 ("flatten", attrs.flatten),

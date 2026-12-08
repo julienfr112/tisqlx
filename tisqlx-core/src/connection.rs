@@ -44,7 +44,7 @@ impl QueryResult {
 
     /// Combine the results of consecutive statements.
     pub(crate) fn add(&mut self, r: QueryResult) {
-        self.rows_affected += r.rows_affected;
+        self.rows_affected = self.rows_affected.saturating_add(r.rows_affected);
         if r.last_insert_id != 0 {
             self.last_insert_id = r.last_insert_id;
         }
@@ -322,10 +322,8 @@ impl TiConnection {
                     plugin = AuthPlugin::from_name(&r.nul_str()?)?;
                     let data = r.rest();
                     nonce = protocol::buf::trim_nul(data).to_vec();
-                    if plugin == AuthPlugin::ClearPassword && !secure {
-                        return Err(Error::config(
-                            "server requested clear-text password over an unencrypted connection",
-                        ));
+                    if plugin == AuthPlugin::ClearPassword {
+                        check_cleartext_allowed(options, stream.is_tls)?;
                     }
                     stream.send_packet(&plugin.scramble(password, &nonce)).await?;
                 }
@@ -399,7 +397,9 @@ impl TiConnection {
             sql.push_str(&format!("; SET RESOURCE GROUP {}", quote_ident(group)));
         }
         self.execute_raw(&sql).await?;
-        if !options.timezone.as_deref().is_some_and(|tz| SessionZone::resolve(tz, None).is_utc()) {
+        // A `time_zone` session variable is set after `timezone` and wins over it.
+        let zone_var = options.session_vars.iter().any(|(name, _)| name.eq_ignore_ascii_case("time_zone"));
+        if zone_var || !options.timezone.as_deref().is_some_and(|tz| SessionZone::resolve(tz, None).is_utc()) {
             self.reload_time_zone().await?;
         }
         Ok(())
@@ -1014,6 +1014,22 @@ pub(crate) fn check_connect_timeout(options: &ConnectOptions) -> Result<()> {
     Ok(())
 }
 
+/// Whether the password may be sent as is for `mysql_clear_password`: never over plain TCP,
+/// and over TLS that doesn't verify the certificate only when enabled, since a man in the
+/// middle could then ask for it.
+fn check_cleartext_allowed(options: &ConnectOptions, is_tls: bool) -> Result<()> {
+    let verified = is_tls && matches!(options.ssl_mode, SslMode::VerifyCa | SslMode::VerifyIdentity);
+    if options.socket.is_some() || verified || (is_tls && options.enable_cleartext_plugin) {
+        return Ok(());
+    }
+    Err(Error::config(if is_tls {
+        "server requested the clear-text password plugin over TLS whose certificate is not verified: \
+         use ssl-mode=verify-ca or verify-identity, or set enable-cleartext-plugin=true"
+    } else {
+        "server requested the clear-text password plugin over an unencrypted connection"
+    }))
+}
+
 pub(crate) fn timed_out() -> Error {
     Error::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timed out"))
 }
@@ -1027,7 +1043,24 @@ fn broken() -> Error {
 
 #[cfg(test)]
 mod tests {
-    use super::changes_database;
+    use super::{ConnectOptions, changes_database, check_cleartext_allowed};
+
+    #[test]
+    fn cleartext_needs_a_socket_verified_tls_or_an_opt_in() {
+        let allowed = |url: &str, tls: bool| check_cleartext_allowed(&url.parse().unwrap(), tls).is_ok();
+        // Plain TCP: never, even when enabled.
+        assert!(!allowed("tidb://h", false));
+        assert!(!allowed("tidb://h?enable-cleartext-plugin=true", false));
+        // TLS without certificate verification: only when enabled.
+        assert!(!allowed("tidb://h", true));
+        assert!(!allowed("tidb://h?ssl-mode=required", true));
+        assert!(allowed("tidb://h?ssl-mode=required&enable-cleartext-plugin=true", true));
+        // Verified TLS and Unix sockets: always.
+        assert!(allowed("tidb://h?ssl-mode=verify-ca", true));
+        assert!(allowed("tidb://h?ssl-mode=verify-identity", true));
+        assert!(allowed("tidb://h?socket=/tmp/tidb.sock", false));
+        assert!("tidb://h?enable-cleartext-plugin=yes".parse::<ConnectOptions>().is_err());
+    }
 
     #[test]
     fn use_statements_are_spotted() {

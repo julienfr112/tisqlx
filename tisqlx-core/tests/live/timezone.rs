@@ -141,3 +141,19 @@ async fn session_zone_follows_the_server_hooks_and_reloads() {
     assert_now_is_correct(&mut c).await;
     tokio::time::timeout(Duration::from_secs(5), pool.close()).await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "needs a TiDB: run with `make test-live`"]
+async fn time_zone_session_variable_is_followed() {
+    require_db!();
+    // `timezone` keeps its UTC default; the session variable, set after it, wins on the server.
+    let opts = fresh_db("tzvar").await.session_var("time_zone", "Asia/Tokyo");
+    let mut conn = opts.connect().await.unwrap();
+    let zone: String = query_scalar("SELECT @@session.time_zone").fetch_one(&mut conn).await.unwrap();
+    assert_eq!(zone, "Asia/Tokyo");
+    let at = utc(2026, 7, 1, 12, 0);
+    let back: DateTime<Utc> =
+        query_scalar("SELECT CAST(? AS DATETIME(6))").bind(at).fetch_one(&mut conn).await.unwrap();
+    assert_eq!(back, at);
+    assert_now_is_correct(&mut conn).await;
+}
