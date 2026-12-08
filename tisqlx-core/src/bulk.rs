@@ -112,6 +112,9 @@ impl BulkInsert {
 
     /// Insert every row, then [`finish`](BulkWriter::finish). Returns the rows written.
     ///
+    /// If a batch fails after others were committed (outside a transaction), the error is
+    /// [`Error::BulkPartial`], with the number of rows that stay in the table.
+    ///
     /// Returns a boxed `Send` future (as [`start`](Self::start) does) so it can run in a spawned
     /// task: the compiler cannot prove an `async fn` generic over [`Acquire`]'s lifetime `Send`.
     pub fn execute<'c, A, I>(self, db: A, rows: I) -> BoxFuture<'c, Result<u64>>
@@ -123,10 +126,22 @@ impl BulkInsert {
     {
         Box::pin(async move {
             let mut w = self.start(db).await?;
-            for row in rows {
-                w.push(row).await?;
+            let mut written = async {
+                for row in rows {
+                    w.push(row).await?;
+                }
+                w.finish().await
             }
-            w.finish().await
+            .await;
+            if let Err(source) = written {
+                let rows_written = w.rows_written();
+                written = Err(if rows_written > 0 && !w.conn.in_transaction() {
+                    Error::BulkPartial { rows_written, source: Box::new(source) }
+                } else {
+                    source
+                });
+            }
+            written
         })
     }
 

@@ -176,6 +176,15 @@ async fn tls_config_is_built_per_options() {
     assert!(matches!(strict.connect().await, Err(Error::Tls(_))));
     // ... while the original still connects
     tls.connect().await.unwrap();
+    // A CA file turns verification on in `required` and `preferred` (as `verify-ca`): the
+    // system roots did not sign the test server's certificate.
+    let roots = "/etc/ssl/certs/ca-certificates.crt";
+    if std::path::Path::new(roots).exists() {
+        for mode in [SslMode::Required, SslMode::Preferred] {
+            let with_ca = tls.clone().ssl_mode(mode).ssl_ca(roots);
+            assert!(matches!(with_ca.connect().await, Err(Error::Tls(_))), "{mode:?} with a CA file");
+        }
+    }
 }
 
 #[tokio::test]
@@ -229,4 +238,21 @@ async fn rows_affected_counts_matched_rows() {
     assert_eq!(r.rows_affected(), 2);
     let r = conn.execute_raw("UPDATE t SET v = 1").await.unwrap();
     assert_eq!(r.rows_affected(), 2);
+}
+
+#[tokio::test]
+#[ignore = "needs a TiDB: run with `make test-live`"]
+async fn quoted_strings_read_back_in_both_backslash_modes() {
+    require_db!();
+    let mut conn = TiConnection::connect(&base_url()).await.unwrap();
+    for mode in ["''", "'NO_BACKSLASH_ESCAPES'"] {
+        conn.execute_raw(&format!("SET SESSION sql_mode = {mode}")).await.unwrap();
+        for s in ["plain", "it's", "back\\slash", "nul\0byte", "\\'; DROP TABLE x; --", "é\\"] {
+            // The text protocol, as for the driver's own `SET`s: TiDB ignores the mode in
+            // prepared statements.
+            let sql = format!("SELECT {}", util::quote_str(s));
+            let got: String = raw_sql(&sql).fetch_one(&mut conn).await.unwrap().get(0);
+            assert_eq!(got, s, "sql_mode {mode}");
+        }
+    }
 }

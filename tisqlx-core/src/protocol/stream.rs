@@ -10,6 +10,11 @@ use crate::error::{Error, Result};
 
 const MAX_PAYLOAD: usize = 0xFF_FFFF;
 
+/// The largest logical packet accepted from the server: 1 GiB, the highest `max_allowed_packet`
+/// TiDB allows. Without a limit, a hostile server could make the client allocate without bound
+/// by sending continuation frames.
+const MAX_PACKET: usize = 1 << 30;
+
 pub(crate) enum Socket {
     Tcp(TcpStream),
     #[cfg(unix)]
@@ -62,11 +67,12 @@ pub(crate) struct PacketStream {
     inner: Option<BufStream<Socket>>,
     seq: u8,
     pub(crate) is_tls: bool,
+    max_packet: usize,
 }
 
 impl PacketStream {
     pub(crate) fn new(socket: Socket) -> Self {
-        Self { inner: Some(BufStream::new(socket)), seq: 0, is_tls: false }
+        Self { inner: Some(BufStream::new(socket)), seq: 0, is_tls: false, max_packet: MAX_PACKET }
     }
 
     fn io(&mut self) -> &mut BufStream<Socket> {
@@ -139,6 +145,9 @@ impl PacketStream {
             }
             self.seq = self.seq.wrapping_add(1);
             let start = payload.len();
+            if start + len > self.max_packet {
+                return Err(Error::protocol(format!("server packet larger than {} bytes", self.max_packet)));
+            }
             payload.resize(start + len, 0);
             self.io().read_exact(&mut payload[start..]).await?;
             if len < MAX_PAYLOAD {
@@ -174,5 +183,16 @@ mod tests {
             assert!(received.unwrap() == payload, "{len} bytes");
             assert_eq!((tx.seq, rx.seq), (frames, frames), "{len} bytes");
         }
+    }
+
+    #[tokio::test]
+    async fn packets_over_the_limit_are_refused() {
+        let (a, b) = tokio::net::UnixStream::pair().unwrap();
+        let (mut tx, mut rx) = (PacketStream::new(Socket::Unix(a)), PacketStream::new(Socket::Unix(b)));
+        rx.max_packet = MAX_PAYLOAD + 10;
+        // Not awaited: the receiver stops reading at the second frame.
+        tokio::spawn(async move { tx.send_packet(&vec![0; 2 * MAX_PAYLOAD]).await });
+        let err = rx.recv_packet().await.unwrap_err();
+        assert!(err.to_string().contains("larger than"), "{err}");
     }
 }

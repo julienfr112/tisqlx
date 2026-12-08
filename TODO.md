@@ -181,7 +181,6 @@ were fixed by inspection only.
 - **(no reliable test)** An expired connection's pool slot is no longer over-counted. The live
   pool tests check `size()` after a `max_lifetime` replacement, but the old transient
   over-count would not reliably fail them.
-
 - **A `time_zone` session variable is followed.** `session_var("time_zone", …)` (or
   `?time_zone=` in the URL) is set after `timezone`, so the client now re-reads the zone instead
   of assuming UTC and shifting every instant: live `time_zone_session_variable_is_followed`.
@@ -202,6 +201,29 @@ were fixed by inspection only.
   and `Duration`. `DateTime<Local>` has no sound equivalent in `time` and is gone. Covered by
   the live `types::*`, `timezone::*` and `bulk::*` tests, the cluster stale-read test, and unit
   `stale_read_at_is_a_quoted_wall_time`.
+- **Server packets are limited to 1 GiB** (TiDB's largest `max_allowed_packet`): a hostile
+  server could otherwise make the client allocate without bound. Unit
+  `packets_over_the_limit_are_refused`.
+- **`ssl-ca` turns verification on** with `preferred` and `required` (as `verify-ca`, like MySQL
+  clients) instead of being ignored: live `tls_config_is_built_per_options`.
+- **The migrator refuses to run inside a transaction** (`MigrateError::InTransaction`): its
+  DDL would commit the caller's work. Autocommit-off sessions still work. Live
+  `refused_inside_a_transaction`.
+- **A `.down.sql` without its `.up.sql`** (alone, or next to a simple migration) is refused:
+  unit `resolve_dir_names_and_duplicates`.
+- **`BulkInsert::execute` reports committed rows** on failure (`Error::BulkPartial`, which
+  `as_database_error()` and `is_retryable()` see through): live
+  `a_failed_batch_reports_what_was_written`.
+- **The pool closes connections it drops with `COM_QUIT`** (expired on return, or returned
+  to a closed pool), instead of dropping the socket: mock
+  `connections_the_pool_drops_are_closed_with_quit`.
+- **Failover on more errors:** a server shutting down (1053, 1077), a garbled handshake, or a
+  TiDB too old (rolling upgrade): mock `failing_servers_fail_over`.
+- **`quote_str` works with `NO_BACKSLASH_ESCAPES`:** strings with a backslash or NUL are sent
+  as `_utf8mb4 X'…'`. TiDB applies the mode to text queries only. Live
+  `quoted_strings_read_back_in_both_backslash_modes`.
+- **Date and time text with extra fields** (`1:02:03:04`, `2026-01-02-03`) is an error instead
+  of being truncated: unit `parse_datetime_text`, `time_round_trip`.
 
 **Macros and offline data**
 - **Tuple `FromRow` fields count only the columns read:** a `skip` or `flatten` field no longer

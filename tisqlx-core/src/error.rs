@@ -62,6 +62,17 @@ pub enum Error {
 
     #[error(transparent)]
     Migrate(#[from] Box<crate::migrate::MigrateError>),
+
+    /// [`BulkInsert::execute`](crate::bulk::BulkInsert::execute) failed after batches were
+    /// committed (outside a transaction): those `rows_written` rows stay in the table.
+    /// [`as_database_error`](Self::as_database_error) and [`is_retryable`](Self::is_retryable)
+    /// look at `source`.
+    #[error("bulk insert failed after {rows_written} rows were committed: {source}")]
+    BulkPartial {
+        rows_written: u64,
+        #[source]
+        source: Box<Error>,
+    },
 }
 
 impl Error {
@@ -69,6 +80,7 @@ impl Error {
     pub fn as_database_error(&self) -> Option<&DatabaseError> {
         match self {
             Error::Database(e) => Some(e),
+            Error::BulkPartial { source, .. } => source.as_database_error(),
             _ => None,
         }
     }
@@ -114,6 +126,10 @@ pub fn is_retryable(error: &(dyn std::error::Error + 'static)) -> bool {
 pub mod codes {
     /// The server is at its connection limit.
     pub const TOO_MANY_CONNECTIONS: u16 = 1040;
+    /// The server is shutting down.
+    pub const SERVER_SHUTDOWN: u16 = 1053;
+    /// The server is shutting down normally.
+    pub const NORMAL_SHUTDOWN: u16 = 1077;
     pub const DUP_ENTRY: u16 = 1062;
     pub const NO_REFERENCED_ROW: u16 = 1452;
     pub const ROW_IS_REFERENCED: u16 = 1451;

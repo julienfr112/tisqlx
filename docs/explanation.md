@@ -64,6 +64,11 @@ Around that, the migrator defends its bookkeeping against the migration's own SQ
   database, so a `USE` in one file reaches neither the next file nor the bookkeeping. A
   migration that leaves a transaction open fails, and that transaction is rolled back, rather
   than letting the bookkeeping commit it.
+- **Not inside the caller's transaction.** The migrator refuses to run in an open
+  transaction (`MigrateError::InTransaction`): its DDL would commit the caller's work, and the
+  caller's rollback would then do nothing.
+- **Files pair up.** A `.down.sql` without its `.up.sql` (alone, or next to a simple
+  migration) is refused when the folder is read, instead of being silently ignored.
 
 It follows that a migration is best kept small: one DDL statement per file fails cleanly, with
 nothing half-done.

@@ -74,6 +74,16 @@ pub struct ConnectOptions {
     pub(crate) tls_config: Arc<OnceLock<Arc<tokio_rustls::rustls::ClientConfig>>>,
 }
 
+impl ConnectOptions {
+    /// The TLS mode actually used: a CA file upgrades `Preferred` and `Required` to `VerifyCa`.
+    pub(crate) fn effective_ssl_mode(&self) -> SslMode {
+        match self.ssl_mode {
+            SslMode::Preferred | SslMode::Required if self.ssl_ca.is_some() => SslMode::VerifyCa,
+            mode => mode,
+        }
+    }
+}
+
 impl std::fmt::Debug for ConnectOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ConnectOptions")
@@ -186,6 +196,8 @@ impl ConnectOptions {
     }
 
     /// PEM file with CA certificates for `VerifyCa`/`VerifyIdentity` (defaults to webpki roots).
+    /// With `Preferred` or `Required`, giving a CA file turns verification on, as `VerifyCa`
+    /// (as MySQL clients do): a CA that is never checked would only look safe.
     pub fn ssl_ca(mut self, path: impl Into<PathBuf>) -> Self {
         self.ssl_ca = Some(path.into());
         self.tls_config = Arc::default();

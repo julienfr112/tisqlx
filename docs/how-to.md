@@ -178,8 +178,9 @@ BulkInsert::new("users", &["name", "email"]).execute(&pool, rows).await?;
 - **On a duplicate key:** an error by default; `.ignore()` skips the row, `.replace()`
   replaces it, and `.on_duplicate_key_update(&["email"])` updates those columns.
 - **Failures outside a transaction:** each batch commits on its own. When one fails, the
-  writer stops, and its `rows_written()` says how many rows the earlier batches committed
-  (`execute` returns only the error).
+  writer stops, and its `rows_written()` says how many rows the earlier batches committed.
+  `execute` returns `Error::BulkPartial { rows_written, source }` then (`as_database_error()`
+  still gives the server's error).
   A `push` cancelled while its batch is being sent stops it too: `finish()` then returns an
   error.
 - **Inside a transaction** (`execute(&mut tx, …)`): the load is all or nothing, but it must then
@@ -299,8 +300,10 @@ use 4000) or with `ConnectOptions::hosts`.
   30 s), so it is only used when every other server fails too.
 - **Timeouts:** each attempt gets its share of `connect-timeout`, so an unresponsive server
   can't use it all up.
-- **No failover on other errors:** only network errors and a server at its connection limit
-  (error 1040) move on to the next server; a wrong password fails at once.
+- **No failover on other errors:** only what is wrong with one server moves on to the next: a
+  network error, a server at its connection limit (error 1040) or shutting down (1053, 1077),
+  a garbled handshake, or a TiDB too old for tisqlx (during a rolling upgrade). A wrong
+  password fails at once.
 - **Single connections:** `TiConnection::connect` tries the servers in order.
 - **Unix socket:** with `socket`, the host list is not used.
 - **One DNS name with several addresses** (e.g. a Kubernetes headless service): add

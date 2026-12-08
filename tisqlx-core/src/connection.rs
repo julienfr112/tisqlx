@@ -180,9 +180,9 @@ impl TiConnection {
     }
 
     /// Try `targets` in order until one connects; each attempt gets an even share of
-    /// `connect_timeout` (the last one, whatever is left). Only network errors and a server
-    /// that is full (1040) move on to the next target: anything else (bad password, not
-    /// TiDB...) would fail on every one of them.
+    /// `connect_timeout` (the last one, whatever is left). Only what is wrong with that one
+    /// server moves on to the next target (see `is_host_specific`): anything else (bad
+    /// password, not TiDB...) would fail on every one of them.
     /// `report(i, ok)` is called after each attempt. Returns the connection and its target index.
     pub(crate) async fn connect_any(
         options: &ConnectOptions,
@@ -278,7 +278,7 @@ impl TiConnection {
         capabilities &= handshake.capabilities;
 
         let server_tls = handshake.capabilities & caps::SSL != 0;
-        let want_tls = match options.ssl_mode {
+        let want_tls = match options.effective_ssl_mode() {
             SslMode::Disabled => false,
             SslMode::Preferred => server_tls,
             _ if !server_tls => return Err(Error::Tls("server does not support TLS".into())),
@@ -441,6 +441,12 @@ impl TiConnection {
     /// `true` if the server reports an open transaction on this session.
     pub fn in_transaction(&self) -> bool {
         self.status & status::IN_TRANS != 0
+    }
+
+    /// An explicit transaction is open: a [`Transaction`](crate::Transaction), or a `BEGIN`
+    /// with autocommit on. With autocommit off, any statement opens one implicitly.
+    pub(crate) fn in_explicit_transaction(&self) -> bool {
+        self.transaction_depth > 0 || (self.in_transaction() && self.status & status::AUTOCOMMIT != 0)
     }
 
     /// `true` if the connection is unusable: an operation was cancelled while waiting for the
@@ -999,10 +1005,14 @@ impl fmt::Display for Target {
 }
 
 /// Whether a connect error is about that server only, so the next one is worth trying.
+/// A connection error that another server may not have: a network error, a server that is
+/// full or shutting down, a garbled handshake (a half-dead server or proxy), or a TiDB too
+/// old for tisqlx (one not yet upgraded, during a rolling upgrade).
 fn is_host_specific(e: &Error) -> bool {
+    use crate::error::codes::{NORMAL_SHUTDOWN, SERVER_SHUTDOWN, TOO_MANY_CONNECTIONS};
     match e {
-        Error::Io(_) => true,
-        Error::Database(e) => e.code == crate::error::codes::TOO_MANY_CONNECTIONS,
+        Error::Io(_) | Error::Protocol(_) | Error::UnsupportedTiDb(_) => true,
+        Error::Database(e) => matches!(e.code, TOO_MANY_CONNECTIONS | SERVER_SHUTDOWN | NORMAL_SHUTDOWN),
         _ => false,
     }
 }
@@ -1018,7 +1028,7 @@ pub(crate) fn check_connect_timeout(options: &ConnectOptions) -> Result<()> {
 /// and over TLS that doesn't verify the certificate only when enabled, since a man in the
 /// middle could then ask for it.
 fn check_cleartext_allowed(options: &ConnectOptions, is_tls: bool) -> Result<()> {
-    let verified = is_tls && matches!(options.ssl_mode, SslMode::VerifyCa | SslMode::VerifyIdentity);
+    let verified = is_tls && matches!(options.effective_ssl_mode(), SslMode::VerifyCa | SslMode::VerifyIdentity);
     if options.socket.is_some() || verified || (is_tls && options.enable_cleartext_plugin) {
         return Ok(());
     }

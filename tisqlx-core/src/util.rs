@@ -5,20 +5,14 @@ pub fn quote_ident(ident: &str) -> String {
     format!("`{}`", ident.replace('`', "``"))
 }
 
-/// Quote a string literal (assumes `NO_BACKSLASH_ESCAPES` is off, the TiDB default).
+/// Quote a string literal, whether `NO_BACKSLASH_ESCAPES` is on or off: quotes are doubled,
+/// and a string with a backslash or a NUL, which the two modes read differently, is written
+/// as a hex literal (`_utf8mb4 X'…'`) instead.
 pub fn quote_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
-    for c in s.chars() {
-        match c {
-            '\'' => out.push_str("''"),
-            '\\' => out.push_str("\\\\"),
-            '\0' => out.push_str("\\0"),
-            c => out.push(c),
-        }
+    if s.contains(['\\', '\0']) {
+        return format!("_utf8mb4 X'{}'", hex(s));
     }
-    out.push('\'');
-    out
+    format!("'{}'", s.replace('\'', "''"))
 }
 
 /// Lowercase hexadecimal encoding.
@@ -53,7 +47,8 @@ mod tests {
     #[test]
     fn quoting() {
         assert_eq!(quote_ident("a`b"), "`a``b`");
-        assert_eq!(quote_str("it's \\"), "'it''s \\\\'");
+        assert_eq!(quote_str("it's"), "'it''s'");
+        assert_eq!(quote_str("a\\b\0"), "_utf8mb4 X'615c6200'");
     }
 
     #[test]

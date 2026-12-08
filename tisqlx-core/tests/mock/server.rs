@@ -32,6 +32,7 @@ pub const AUTOCOMMIT: u16 = 0x0002;
 pub const IN_TRANS: u16 = 0x0001;
 pub const MORE_RESULTS: u16 = 0x0008;
 
+pub const QUIT: u8 = 0x01;
 pub const QUERY: u8 = 0x03;
 pub const PING: u8 = 0x0E;
 pub const PREPARE: u8 = 0x16;
