@@ -68,3 +68,13 @@ pub async fn fresh_db(name: &str) -> ConnectOptions {
     admin.close().await.unwrap();
     base_url().parse::<ConnectOptions>().unwrap().database(&db)
 }
+
+/// A `time::Date`, for test data.
+pub fn date(y: i32, m: u8, d: u8) -> time::Date {
+    time::Date::from_calendar_date(y, time::Month::try_from(m).unwrap(), d).unwrap()
+}
+
+/// A `time::PrimitiveDateTime` with microseconds, for test data.
+pub fn datetime(y: i32, mo: u8, d: u8, h: u8, mi: u8, s: u8, us: u32) -> time::PrimitiveDateTime {
+    time::PrimitiveDateTime::new(date(y, mo, d), time::Time::from_hms_micro(h, mi, s, us).unwrap())
+}

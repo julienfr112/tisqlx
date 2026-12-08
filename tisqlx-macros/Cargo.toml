@@ -22,7 +22,7 @@ dotenvy.workspace = true
 
 [dev-dependencies]
 bigdecimal.workspace = true
-chrono.workspace = true
+time.workspace = true
 rust_decimal.workspace = true
 uuid.workspace = true
 

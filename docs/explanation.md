@@ -203,8 +203,8 @@ them over the TiDB servers.
 ## Time
 
 TiDB sends and receives `DATETIME` and `TIMESTAMP` values as wall-clock times in the
-session's time zone, without saying which zone that is. A naive Rust type (`NaiveDateTime`)
-is that wall time, as is. An instant type (`DateTime<Utc>`) needs a conversion, and the
+session's time zone, without saying which zone that is. A wall-time Rust type (`PrimitiveDateTime`)
+is that wall time, as is. An instant type (`UtcDateTime`) needs a conversion, and the
 conversion needs the zone.
 
 tisqlx sets the session to UTC unless told otherwise. Then there is nothing to convert, no

@@ -27,10 +27,10 @@ pub fn rust_type_for(ty: &TypeInfo) -> Result<TokenStream, String> {
         Decimal | NewDecimal if ty.max_size > 29 => quote!(::tisqlx::types::BigDecimal),
         Decimal | NewDecimal => quote!(::tisqlx::types::Decimal),
         Json => quote!(::tisqlx::types::JsonValue),
-        Date => quote!(::tisqlx::types::chrono::NaiveDate),
-        Datetime => quote!(::tisqlx::types::chrono::NaiveDateTime),
-        Timestamp => quote!(::tisqlx::types::chrono::DateTime<::tisqlx::types::chrono::Utc>),
-        Time => quote!(::tisqlx::types::chrono::TimeDelta),
+        Date => quote!(::tisqlx::types::time::Date),
+        Datetime => quote!(::tisqlx::types::time::PrimitiveDateTime),
+        Timestamp => quote!(::tisqlx::types::time::UtcDateTime),
+        Time => quote!(::tisqlx::types::time::Duration),
         Enum => quote!(::std::string::String),
         Set => quote!(::tisqlx::types::Set),
         String if ty.flags.contains(ColumnFlags::SET) => quote!(::tisqlx::types::Set),
@@ -135,16 +135,11 @@ mod tests {
     }
 
     #[test]
-    fn chrono_mapping() {
+    fn time_mapping() {
         use ColumnType::*;
-        use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, Utc};
-        case!(ti(Date, 0, BINARY_CHARSET, 10), "::tisqlx::types::chrono::NaiveDate", NaiveDate);
-        case!(ti(Datetime, 0, BINARY_CHARSET, 19), "::tisqlx::types::chrono::NaiveDateTime", NaiveDateTime);
-        case!(
-            ti(Timestamp, 0, BINARY_CHARSET, 19),
-            "::tisqlx::types::chrono::DateTime<::tisqlx::types::chrono::Utc>",
-            DateTime<Utc>
-        );
-        case!(ti(Time, 0, BINARY_CHARSET, 10), "::tisqlx::types::chrono::TimeDelta", TimeDelta);
+        case!(ti(Date, 0, BINARY_CHARSET, 10), "::tisqlx::types::time::Date", time::Date);
+        case!(ti(Datetime, 0, BINARY_CHARSET, 19), "::tisqlx::types::time::PrimitiveDateTime", time::PrimitiveDateTime);
+        case!(ti(Timestamp, 0, BINARY_CHARSET, 19), "::tisqlx::types::time::UtcDateTime", time::UtcDateTime);
+        case!(ti(Time, 0, BINARY_CHARSET, 10), "::tisqlx::types::time::Duration", time::Duration);
     }
 }

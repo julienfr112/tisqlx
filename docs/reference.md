@@ -171,9 +171,9 @@ Arguments accepted for each column type. `&T`, `Option<T>`, `Box<T>`, `Arc<T>` a
 | `CHAR`, `VARCHAR`, `TEXT`, `ENUM`, `SET`, `VECTOR` | `&str`, `String`, `Cow<str>`, `types::Set`, `types::Vector`, `uuid::fmt::Hyphenated`, derived enums, and JSON values (`serde_json::Value`, `Json<T>`, `&RawValue`) |
 | `BINARY`, `VARBINARY`, `BLOB` | `&[u8]`, `Vec<u8>`, `[u8; N]`, `Cow<[u8]>`, `uuid::Uuid`, and everything accepted for text |
 | `JSON` | `serde_json::Value`, `Json<T>`, `&RawValue`, and text (it must be valid JSON) |
-| `DATE` | `chrono::NaiveDate`, and the datetime types |
-| `DATETIME`, `TIMESTAMP` | `NaiveDateTime`, `DateTime<Utc \| FixedOffset \| Local>`, and the date types |
-| `TIME` | `chrono::TimeDelta`, `NaiveTime`, `std::time::Duration` |
+| `DATE` | `time::Date`, and the datetime types |
+| `DATETIME`, `TIMESTAMP` | `PrimitiveDateTime`, `UtcDateTime`, `OffsetDateTime`, and the date types |
+| `TIME` | `time::Duration`, `time::Time`, `std::time::Duration` |
 | `GEOMETRY`, or a position the macros don't analyse | anything that implements `Encode` |
 
 When an argument is rejected, see
@@ -186,7 +186,7 @@ When an argument is rejected, see
 #[tisqlx(rename_all = "camelCase")]
 struct User {
     id: i64,                              // column `id`
-    created_at: NaiveDateTime,            // column `createdAt`
+    created_at: PrimitiveDateTime,        // column `createdAt`
     #[tisqlx(rename = "mail")]
     email: Option<String>,
     #[tisqlx(json)]
@@ -229,16 +229,19 @@ struct UserId(i64);                       // encodes and decodes as its field
 | `SET` | `types::Set` (list of members), `String` |
 | `JSON` | `serde_json::Value`, `Json<T>`, `&RawValue` |
 | `VECTOR` | `types::Vector` (`Vec<f32>`) |
-| `DATE` | `chrono::NaiveDate` |
-| `DATETIME` | `chrono::NaiveDateTime` |
-| `TIMESTAMP` (or `DATETIME`) as an instant | `chrono::DateTime<Utc>`, `DateTime<FixedOffset>`, `DateTime<Local>` |
-| `TIME` | `chrono::TimeDelta`, `std::time::Duration` (≥ 0); `NaiveTime` within a day |
+| `DATE` | `time::Date` |
+| `DATETIME` | `time::PrimitiveDateTime` |
+| `TIMESTAMP` (or `DATETIME`) as an instant | `time::UtcDateTime`, `time::OffsetDateTime` |
+| `TIME` | `time::Duration`, `std::time::Duration` (≥ 0); `time::Time` within a day |
 | `BINARY(16)` | `uuid::Uuid` (the 16 bytes, as `UUID_TO_BIN(x)` stores them) |
 | `CHAR(36)` | `String`; `uuid::fmt::Hyphenated` to bind, `Uuid` or `Hyphenated` to read |
 
 There are no cargo features: one mapping, always. The query macros infer `Decimal`, or
 `BigDecimal` when the column is wider than 28 digits. `DECIMAL(28, s)` with a scale counts as
 wider: TiDB reports the same width for it as for 29 digits. `SET` columns become `types::Set`.
+Date and time columns become `time` types (`UtcDateTime` for `TIMESTAMP`, `PrimitiveDateTime`
+for `DATETIME`); tisqlx enables only its `std` feature, so add `time` to your own
+`Cargo.toml` for `serde`, `formatting` or `parsing`.
 
 **UUIDs.** TiDB has no UUID type, so the macros take every fixed `BINARY(16)` column for one
 and infer `Uuid`. A `BINARY(16)` that holds something else (an MD5, an IPv6 address) needs an
@@ -259,12 +262,12 @@ non-zero integer. The zero date `0000-00-00` (non-strict
 ## Time zones
 
 TiDB sends and receives DATETIME and TIMESTAMP values as wall times in the
-session `time_zone`. The naive type (`NaiveDateTime`) is that wall time
-as it is. Instant types (`DateTime<…>`) are converted from and to the
+session `time_zone`. `PrimitiveDateTime` is that wall time
+as it is. Instant types (`UtcDateTime`, `OffsetDateTime`) are converted from and to the
 session zone on the client, using the system time zone database:
 - **Default (`timezone=+00:00`):** a UTC session, so no conversion and no loss.
 - **`timezone=Europe/Paris`, `timezone=server`, …:** values are converted, and decoded values
-  carry the session offset (`DateTime<FixedOffset>`). Around daylight-saving changes
+  carry the session offset (`OffsetDateTime`). Around daylight-saving changes
   a wall time is ambiguous or doesn't exist. TiDB itself then stores a TIMESTAMP one hour off,
   and tisqlx decodes exactly as TiDB interprets it. Keep the UTC default to store instants
   losslessly.
@@ -272,7 +275,7 @@ session zone on the client, using the system time zone database:
   TiDB doesn't report later changes, so after a raw `SET time_zone` call
   `TiConnection::reload_time_zone()`.
 - **A zone missing from the client's database** (e.g. a container without tzdata) makes
-  instant types fail with an error. Naive types keep working.
+  instant types fail with an error. `Date` and `PrimitiveDateTime` keep working.
 
 ## CLI
 
@@ -356,7 +359,7 @@ build the common ones.
 
 | crate | role |
 |---|---|
-| `tisqlx` | facade: re-exports and macros. No cargo features: `chrono`, `rust_decimal`, `bigdecimal` and `uuid` are always there, re-exported under `tisqlx::types` |
+| `tisqlx` | facade: re-exports and macros. No cargo features: `time`, `rust_decimal`, `bigdecimal` and `uuid` are always there, re-exported under `tisqlx::types` |
 | `tisqlx-core` | driver: wire protocol, auth, TLS, types, pool, transactions, TiDB features, migrations |
 | `tisqlx-macros` | `query!` family, `migrate!`, `#[derive(FromRow, Type)]`, `#[tisqlx::test]` (proc-macro crate, used through `tisqlx`) |
 | `tisqlx-cli` | `tisqlx` binary: `database`, `migrate`, `prepare` |

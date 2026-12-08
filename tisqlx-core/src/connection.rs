@@ -405,8 +405,8 @@ impl TiConnection {
         Ok(())
     }
 
-    /// Re-read the session `time_zone`, which instant types (`DateTime<Utc>`,
-    /// `DateTime<Local>`, ...) are converted to and from.
+    /// Re-read the session `time_zone`, which instant types (`UtcDateTime`,
+    /// `OffsetDateTime`) are converted to and from.
     ///
     /// It is read when the connection opens (and after a pool's `after_connect` hook). TiDB does
     /// not report later changes, so call this after changing it with a raw `SET time_zone`.

@@ -197,6 +197,12 @@ were fixed by inspection only.
   and never over plain TCP: unit `cleartext_needs_a_socket_verified_tls_or_an_opt_in`.
 - **Migration checksums ignore line endings,** and checksums recorded before (from the raw
   bytes) still match: unit `line_endings_do_not_change_the_checksum`.
+- **`time` replaces `chrono`** (unmaintained, RUSTSEC-2026-0543): `Date`, `PrimitiveDateTime`,
+  `UtcDateTime` (inferred for `TIMESTAMP`), `OffsetDateTime` (at the session offset), `Time`
+  and `Duration`. `DateTime<Local>` has no sound equivalent in `time` and is gone. Covered by
+  the live `types::*`, `timezone::*` and `bulk::*` tests, the cluster stale-read test, and unit
+  `stale_read_at_is_a_quoted_wall_time`.
+
 **Macros and offline data**
 - **Tuple `FromRow` fields count only the columns read:** a `skip` or `flatten` field no longer
   shifts the next fields' positions: `tisqlx/tests/macros.rs`

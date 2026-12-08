@@ -1,4 +1,4 @@
-use chrono::{DateTime, TimeZone, Utc};
+use time::UtcDateTime;
 use tisqlx_core::*;
 
 use crate::common::*;
@@ -47,10 +47,13 @@ async fn instants_and_nulls_in_a_non_utc_session() {
     let opts = fresh_db("bulktz").await.timezone(Some("Europe/Paris"));
     let mut conn = opts.connect().await.unwrap();
     conn.execute_raw("CREATE TABLE t (id INT PRIMARY KEY, at TIMESTAMP(6) NULL, note VARCHAR(10))").await.unwrap();
-    let at = |i: i64| Utc.timestamp_opt(1_780_000_000 + i * 86_400 * 13, 123_000).unwrap();
+    let at = |i: i64| {
+        UtcDateTime::from_unix_timestamp_nanos((1_780_000_000 + i * 86_400 * 13) as i128 * 1_000_000_000 + 123_000)
+            .unwrap()
+    };
     let rows = (0..50i64).map(|i| (i, (i % 3 != 0).then(|| at(i)), (i % 2 == 0).then(|| format!("n{i}"))));
     BulkInsert::new("t", &["id", "at", "note"]).max_rows(7).execute(&mut conn, rows).await.unwrap();
-    let back: Vec<(i64, Option<DateTime<Utc>>, Option<String>)> =
+    let back: Vec<(i64, Option<UtcDateTime>, Option<String>)> =
         query_as("SELECT id, at, note FROM t ORDER BY id").fetch_all(&mut conn).await.unwrap();
     for (i, a, note) in back {
         assert_eq!(a, (i % 3 != 0).then(|| at(i)), "row {i}");

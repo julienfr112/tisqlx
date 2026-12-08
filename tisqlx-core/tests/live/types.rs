@@ -20,10 +20,10 @@ async fn types_roundtrip() {
     .await
     .unwrap();
 
-    use chrono::{NaiveDate, NaiveTime, TimeDelta, TimeZone, Utc};
     use rust_decimal::Decimal;
-    let dt = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap().and_hms_micro_opt(13, 14, 15, 123456).unwrap();
-    let ts = Utc.with_ymd_and_hms(2025, 1, 2, 3, 4, 5).unwrap();
+    use time::{Date, Duration, PrimitiveDateTime, Time, UtcDateTime};
+    let dt = datetime(2024, 2, 29, 13, 14, 15, 123456);
+    let ts = datetime(2025, 1, 2, 3, 4, 5, 0).as_utc();
     let dec: Decimal = "12345678901234.123456".parse().unwrap();
     let json = serde_json::json!({"a": [1, 2, {"b": null}]});
 
@@ -45,7 +45,7 @@ async fn types_roundtrip() {
         .bind(dt)
         .bind(ts)
         .bind(dt.date())
-        .bind(TimeDelta::hours(-30) - TimeDelta::microseconds(5))
+        .bind(Duration::hours(-30) - Duration::microseconds(5))
         .bind(Json(&json))
         .execute(&mut conn)
         .await
@@ -74,10 +74,10 @@ async fn types_roundtrip() {
         assert_eq!(r.get::<&str, _>("s"), "héllo");
         assert_eq!(r.get::<String, _>("txt").len(), 1000);
         assert_eq!(r.get::<Vec<u8>, _>("bin"), vec![0, 1, 255]);
-        assert_eq!(r.get::<chrono::NaiveDateTime, _>("dt"), dt);
-        assert_eq!(r.get::<chrono::DateTime<Utc>, _>("ts"), ts);
-        assert_eq!(r.get::<NaiveDate, _>("dd"), dt.date());
-        assert_eq!(r.get::<TimeDelta, _>("tm"), TimeDelta::hours(-30) - TimeDelta::microseconds(5));
+        assert_eq!(r.get::<PrimitiveDateTime, _>("dt"), dt);
+        assert_eq!(r.get::<UtcDateTime, _>("ts"), ts);
+        assert_eq!(r.get::<Date, _>("dd"), dt.date());
+        assert_eq!(r.get::<Duration, _>("tm"), Duration::hours(-30) - Duration::microseconds(5));
         assert_eq!(r.get::<serde_json::Value, _>("j"), json);
         assert_eq!(r.get::<u64, _>("bits"), 0b1010101010);
         assert_eq!(r.get::<String, _>("e"), "y");
@@ -85,12 +85,12 @@ async fn types_roundtrip() {
 
         let n = &rows[1];
         assert_eq!(n.get::<Option<i32>, _>("i32"), None);
-        assert_eq!(n.get::<Option<chrono::NaiveDateTime>, _>("dt"), None);
+        assert_eq!(n.get::<Option<PrimitiveDateTime>, _>("dt"), None);
         assert!(n.try_get::<i32, _>("i32").is_err());
     }
 
-    let t: NaiveTime = query_scalar("SELECT CAST('12:34:56.5' AS TIME(1))").fetch_one(&mut conn).await.unwrap();
-    assert_eq!(t, NaiveTime::from_hms_milli_opt(12, 34, 56, 500).unwrap());
+    let t: Time = query_scalar("SELECT CAST('12:34:56.5' AS TIME(1))").fetch_one(&mut conn).await.unwrap();
+    assert_eq!(t, Time::from_hms_milli(12, 34, 56, 500).unwrap());
 
     // Overflow is an error, not a wrap.
     assert!(query_scalar::<i8>("SELECT 300").fetch_one(&mut conn).await.is_err());
@@ -198,10 +198,10 @@ async fn extended_types() {
 
     let big = BigDecimal::from_str("12345678901234567890123456789012345.123456789012345678901234567890").unwrap();
     let id = uuid::Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
-    let date = chrono::NaiveDate::from_ymd_opt(2026, 11, 18).unwrap();
-    let dt = date.and_hms_micro_opt(9, 5, 7, 123_456).unwrap();
-    let ts = dt.and_utc();
-    let t = chrono::NaiveTime::from_hms_micro_opt(23, 59, 58, 1).unwrap();
+    let date = date(2026, 11, 18);
+    let dt = datetime(2026, 11, 18, 9, 5, 7, 123_456);
+    let ts = dt.as_utc();
+    let t = time::Time::from_hms_micro(23, 59, 58, 1).unwrap();
     query("INSERT INTO x VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .bind(&big)
         .bind(id)
@@ -212,7 +212,7 @@ async fn extended_types() {
         .bind(dt)
         .bind(ts)
         .bind(t)
-        .bind(chrono::TimeDelta::seconds(-90_061))
+        .bind(time::Duration::seconds(-90_061))
         .bind(Arc::<str>::from("shared"))
         .bind(Box::<[u8]>::from(&b"boxed"[..]))
         .execute(&mut conn)
@@ -235,14 +235,15 @@ async fn extended_types() {
         assert_eq!(row.get::<Set, _>("tags"), Set::from_iter(["a", "c"]), "{p}");
         assert!(row.get::<Set, _>("tags").contains("c"));
         assert!(row.get::<bool, _>("flag"), "{p}: BIT(1)");
-        assert_eq!(row.get::<chrono::NaiveDate, _>("d"), date, "{p}");
-        assert_eq!(row.get::<chrono::NaiveDateTime, _>("dt"), dt, "{p}");
-        assert_eq!(row.get::<chrono::DateTime<chrono::Utc>, _>("ts"), ts, "{p}");
-        assert_eq!(row.get::<chrono::NaiveTime, _>("t"), t, "{p}");
+        assert_eq!(row.get::<time::Date, _>("d"), date, "{p}");
+        assert_eq!(row.get::<time::PrimitiveDateTime, _>("dt"), dt, "{p}");
+        assert_eq!(row.get::<time::UtcDateTime, _>("ts"), ts, "{p}");
+        assert_eq!(row.get::<time::OffsetDateTime, _>("ts").to_utc(), ts, "{p}");
+        assert_eq!(row.get::<time::Time, _>("t"), t, "{p}");
         assert_eq!(row.get::<std::time::Duration, _>("t"), std::time::Duration::from_micros(86_398_000_001), "{p}");
-        assert_eq!(row.get::<chrono::TimeDelta, _>("neg"), chrono::TimeDelta::seconds(-90_061), "{p}: -25:01:01");
+        assert_eq!(row.get::<time::Duration, _>("neg"), time::Duration::seconds(-90_061), "{p}: -25:01:01");
         assert!(row.try_get::<std::time::Duration, _>("neg").is_err(), "{p}: negative TIME");
-        assert!(row.try_get::<chrono::NaiveTime, _>("neg").is_err(), "{p}: TIME outside a day");
+        assert!(row.try_get::<time::Time, _>("neg").is_err(), "{p}: TIME outside a day");
         assert_eq!(&*row.get::<Arc<str>, _>("txt"), "shared", "{p}");
         assert_eq!(&*row.get::<Box<str>, _>("txt"), "shared", "{p}");
         assert_eq!(&*row.get::<Box<[u8]>, _>("blb"), b"boxed", "{p}");
@@ -421,11 +422,12 @@ async fn null_of_every_type_into_every_column() {
         Vector,
         uuid::Uuid,
         uuid::fmt::Hyphenated,
-        chrono::NaiveDate,
-        chrono::NaiveDateTime,
-        chrono::DateTime<chrono::Utc>,
-        chrono::NaiveTime,
-        chrono::TimeDelta,
+        time::Date,
+        time::PrimitiveDateTime,
+        time::UtcDateTime,
+        time::OffsetDateTime,
+        time::Time,
+        time::Duration,
         std::time::Duration,
     );
 }
@@ -479,26 +481,26 @@ async fn dates_from_datetimes_and_zero_dates_in_both_protocols() {
     )
     .await
     .unwrap();
-    let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 18).unwrap();
+    let day = date(2026, 11, 18);
     for prepared in [true, false] {
         let sql = "SELECT frac, midnight, ts, zero_d, zero_dt, DATE(frac) AS d FROM t";
         let row =
             if prepared { query(sql).fetch_one(&mut conn).await } else { raw_sql(sql).fetch_one(&mut conn).await }
                 .unwrap();
         let p = format!("prepared={prepared}");
-        assert_eq!(row.get::<chrono::NaiveDate, _>("midnight"), day, "{p}");
-        assert_eq!(row.get::<chrono::NaiveDate, _>("d"), day, "{p}");
+        assert_eq!(row.get::<time::Date, _>("midnight"), day, "{p}");
+        assert_eq!(row.get::<time::Date, _>("d"), day, "{p}");
         for column in ["frac", "ts"] {
-            let e = row.try_get::<chrono::NaiveDate, _>(column).unwrap_err().to_string();
+            let e = row.try_get::<time::Date, _>(column).unwrap_err().to_string();
             let time = if column == "frac" { "00:00:00.500000" } else { "09:05:07.000000" };
             assert!(e.contains("time of day") && e.contains(time), "{p} {column}: {e}");
-            assert!(row.try_get::<Option<chrono::NaiveDate>, _>(column).is_err(), "{p} {column}");
+            assert!(row.try_get::<Option<time::Date>, _>(column).is_err(), "{p} {column}");
         }
         for column in ["zero_d", "zero_dt"] {
-            let e = row.try_get::<Option<chrono::NaiveDate>, _>(column).unwrap_err().to_string();
+            let e = row.try_get::<Option<time::Date>, _>(column).unwrap_err().to_string();
             assert!(e.contains("zero date '0000-00-00'"), "{p} {column}: {e}");
-            assert!(row.try_get::<Option<chrono::NaiveDateTime>, _>(column).is_err(), "{p} {column}");
+            assert!(row.try_get::<Option<time::PrimitiveDateTime>, _>(column).is_err(), "{p} {column}");
         }
-        assert!(row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("zero_dt").is_err(), "{p}");
+        assert!(row.try_get::<Option<time::UtcDateTime>, _>("zero_dt").is_err(), "{p}");
     }
 }

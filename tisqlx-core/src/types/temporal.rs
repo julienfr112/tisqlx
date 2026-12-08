@@ -1,5 +1,5 @@
 //! Wire format of DATE/DATETIME/TIMESTAMP and TIME values, independent of any
-//! date-time crate. The `chrono` impls convert to and from these parts;
+//! date-time crate. The `time` impls convert to and from these parts;
 //! `std::time::Duration` is implemented here directly.
 
 use std::time::Duration;
@@ -20,7 +20,7 @@ pub(crate) fn is_date_or_datetime(ty: &TypeInfo) -> bool {
     ty.r#type == ColumnType::Date || is_datetime(ty)
 }
 
-/// The parameter type of instant types (`DateTime<Utc>`, `DateTime<Local>`, ...): sent as a
+/// The parameter type of instant types (`UtcDateTime`, `OffsetDateTime`): sent as a
 /// DATETIME, tagged so the connection converts it from UTC to the session zone at execute time.
 pub(crate) const fn instant_param() -> TypeInfo {
     let mut ty = TypeInfo::new(ColumnType::Datetime);

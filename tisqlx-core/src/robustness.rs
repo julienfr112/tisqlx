@@ -252,13 +252,5 @@ fn decode_all(v: ValueRef<'_>) {
     each!(rust_decimal::Decimal);
     each!(bigdecimal::BigDecimal);
     each!(uuid::Uuid, uuid::fmt::Hyphenated);
-    each!(
-        chrono::NaiveDate,
-        chrono::NaiveDateTime,
-        chrono::NaiveTime,
-        chrono::TimeDelta,
-        chrono::DateTime<chrono::Utc>,
-        chrono::DateTime<chrono::FixedOffset>,
-        chrono::DateTime<chrono::Local>,
-    );
+    each!(time::Date, time::PrimitiveDateTime, time::Time, time::Duration, time::UtcDateTime, time::OffsetDateTime,);
 }

@@ -1,4 +1,4 @@
-//! The session time zone, for instant types (`DateTime<Utc>`, `DateTime<Local>`, ...).
+//! The session time zone, for instant types (`UtcDateTime`, `OffsetDateTime`).
 //!
 //! TiDB sends and receives DATETIME and TIMESTAMP values as wall-clock times in the session
 //! `time_zone`. Instant types are converted between UTC and that zone on the client: when a

@@ -32,8 +32,8 @@ pub mod types {
     pub use tisqlx_core::types::*;
 
     pub use bigdecimal::{self, BigDecimal};
-    pub use chrono;
     pub use rust_decimal::Decimal;
+    pub use time;
     pub use uuid::{self, Uuid};
 }
 

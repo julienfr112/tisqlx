@@ -173,12 +173,9 @@ classify!(Number: rust_decimal::Decimal);
 classify!(Number: bigdecimal::BigDecimal);
 classify!(Bytes: uuid::Uuid);
 classify!(Text: uuid::fmt::Hyphenated);
-classify!(Date: chrono::NaiveDate);
-classify!(DateTime: chrono::NaiveDateTime);
-classify!(Time: chrono::NaiveTime, chrono::TimeDelta);
-impl<Tz: chrono::TimeZone> BindClass for chrono::DateTime<Tz> {
-    type Class = class::DateTime;
-}
+classify!(Date: time::Date);
+classify!(DateTime: time::PrimitiveDateTime, time::UtcDateTime, time::OffsetDateTime);
+classify!(Time: time::Time, time::Duration);
 
 #[cfg(test)]
 mod tests {
