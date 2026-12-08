@@ -94,6 +94,10 @@ jobs:
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://tiup-mirrors.pingcap.com/install.sh | sh
           echo "$HOME/.tiup/bin" >> "$GITHUB_PATH"
+      # Apart from the start, with retries: the tiup mirror sometimes serves a root.json that
+      # fails its signature check, and a playground that downloads a component itself then dies.
+      - name: Download the RawKV binaries
+        run: scripts/tidb.sh rawkv-install
       - run: make db-rawkv
       - run: make test-rawkv
       - name: RawKV logs
