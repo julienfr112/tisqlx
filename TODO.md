@@ -42,6 +42,9 @@ it is tested.
 - [ ] **P3: Coverage gaps.** `prepare.rs` runs as a subprocess and the macros at compile time,
   so `make coverage` does not see them (88% of lines otherwise). `log::debug!` lines count as
   unrun while logging is off.
+- [ ] **P3: RawKV `ttl` live test failed once** on a just-started RawKV cluster: the 1 s TTL
+  read back as neither 1 nor 0 (`tests/live.rs:162`). It passed on reruns and the TTL code is
+  unchanged; print the value and check TiKV's TTL rounding right after startup.
 - [ ] **P3: No test for the race between `Pool::close` and a connection being returned.** The
   fix (checking under the idle lock) isn't covered, because the interleaving is hard to force.
 
