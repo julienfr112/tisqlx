@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, anyhow, bail};
-use chrono::{DateTime, Utc};
+use time::UtcDateTime;
 use tisqlx_core::TiConnection;
 use tisqlx_core::migrate::{AppliedMigration, MigrateError, Migration, MigrationType, Migrator};
 
@@ -39,12 +39,16 @@ pub fn infer_style(versions: &[i64]) -> VersionStyle {
 
 /// Compute the next version. A timestamp is bumped past the latest existing
 /// version if needed (e.g. two migrations added within the same second).
-pub fn next_version(versions: &[i64], style: VersionStyle, now: DateTime<Utc>) -> i64 {
+pub fn next_version(versions: &[i64], style: VersionStyle, now: UtcDateTime) -> i64 {
     let max = versions.iter().copied().max();
     match style {
         VersionStyle::Sequential => max.map_or(1, |m| m + 1),
         VersionStyle::Timestamp => {
-            let ts: i64 = now.format("%Y%m%d%H%M%S").to_string().parse().expect("timestamp is numeric");
+            // YYYYMMDDhhmmss
+            let ts =
+                [now.month() as i64, now.day().into(), now.hour().into(), now.minute().into(), now.second().into()]
+                    .into_iter()
+                    .fold(now.year() as i64, |acc, part| acc * 100 + part);
             max.map_or(ts, |m| ts.max(m + 1))
         }
     }
@@ -97,7 +101,7 @@ pub fn add(opts: &AddOpts) -> anyhow::Result<()> {
     } else {
         infer_style(&versions)
     };
-    let version = next_version(&versions, style, Utc::now());
+    let version = next_version(&versions, style, UtcDateTime::now());
 
     let reversible = if opts.reversible {
         true
@@ -395,7 +399,7 @@ pub async fn info(source: &Path, connect: &ConnectOpts) -> anyhow::Result<()> {
                 dirty.push(v);
                 "DIRTY"
             }
-            (Some(l), Some(a)) if *l.checksum != *a.checksum => "checksum mismatch",
+            (Some(l), Some(a)) if !l.checksum_matches(&a.checksum) => "checksum mismatch",
             (Some(_), Some(_)) => "applied",
             (None, Some(_)) => "applied (missing locally)",
             (Some(_), None) => "pending",
@@ -457,10 +461,9 @@ pub async fn repair(source: &Path, connect: &ConnectOpts, version: i64, mark_app
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
-
-    fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 18, 9, 5, 7).unwrap()
+    fn now() -> UtcDateTime {
+        let date = time::Date::from_calendar_date(2026, time::Month::November, 18).unwrap();
+        time::PrimitiveDateTime::new(date, time::Time::from_hms(9, 5, 7).unwrap()).as_utc()
     }
 
     #[test]

@@ -28,7 +28,8 @@ impl Encode for Decimal {
 impl<'r> Decode<'r> for Decimal {
     fn decode(value: ValueRef<'r>) -> Result<Self, BoxDynError> {
         if value.type_info.r#type.is_integer() {
-            return Ok(Decimal::from_i128_with_scale(super::int::decode_int(&value)?, 0));
+            // Fallible: an integer text can exceed `Decimal`'s 96 bits, and `from_i128_with_scale` panics.
+            return Ok(Decimal::try_from_i128_with_scale(super::int::decode_int(&value)?, 0)?);
         }
         parse_exact(value.as_str()?.trim())
     }

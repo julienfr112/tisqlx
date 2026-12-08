@@ -71,7 +71,7 @@ pub enum StaleRead {
     /// (`TIDB_BOUNDED_STALENESS`).
     MaxStaleness(Duration),
     /// Read at a specific instant (in the session time zone).
-    At(chrono::NaiveDateTime),
+    At(time::PrimitiveDateTime),
     /// Read at a TiDB TSO.
     Tso(Tso),
 }
@@ -84,7 +84,16 @@ impl StaleRead {
             Self::MaxStaleness(d) => {
                 format!("TIDB_BOUNDED_STALENESS(NOW(6) - INTERVAL {} MICROSECOND, NOW(6))", d.as_micros())
             }
-            Self::At(t) => quote_str(&t.format("%Y-%m-%d %H:%M:%S%.6f").to_string()),
+            Self::At(t) => quote_str(&format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:06}",
+                t.year(),
+                t.month() as u8,
+                t.day(),
+                t.hour(),
+                t.minute(),
+                t.second(),
+                t.microsecond()
+            )),
             Self::Tso(tso) => format!("TIDB_PARSE_TSO({})", tso.0),
         }
     }
@@ -319,6 +328,14 @@ impl TiConnection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_read_at_is_a_quoted_wall_time() {
+        let date = time::Date::from_calendar_date(2026, time::Month::March, 5).unwrap();
+        let at = |t| StaleRead::At(time::PrimitiveDateTime::new(date, t)).as_of_sql();
+        assert_eq!(at(time::Time::from_hms_micro(7, 8, 9, 42).unwrap()), "'2026-03-05 07:08:09.000042'");
+        assert_eq!(at(time::Time::MIDNIGHT), "'2026-03-05 00:00:00.000000'");
+    }
 
     #[test]
     fn parse_version() {

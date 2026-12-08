@@ -117,6 +117,7 @@ pub struct Migration {
     pub description: Cow<'static, str>,
     pub migration_type: MigrationType,
     pub sql: Cow<'static, str>,
+    /// SHA-384 of `sql` with CRLF line endings read as LF, so a checkout on any OS matches.
     pub checksum: Cow<'static, [u8]>,
 }
 
@@ -127,8 +128,14 @@ impl Migration {
         migration_type: MigrationType,
         sql: Cow<'static, str>,
     ) -> Self {
-        let checksum = Cow::Owned(Sha384::digest(sql.as_bytes()).to_vec());
+        let checksum = Cow::Owned(Sha384::digest(sql.replace("\r\n", "\n").as_bytes()).to_vec());
         Self { version, description, migration_type, sql, checksum }
+    }
+
+    /// Whether a recorded checksum is this migration's. Versions before 0.3 hashed the file's
+    /// bytes as they were, line endings included: such a record matches too.
+    pub fn checksum_matches(&self, recorded: &[u8]) -> bool {
+        *self.checksum == *recorded || (self.sql.contains('\r') && *Sha384::digest(self.sql.as_bytes()) == *recorded)
     }
 }
 
@@ -239,7 +246,7 @@ impl Migrator {
         }
         for a in applied {
             match self.find_up(a.version) {
-                Some(m) if *m.checksum != *a.checksum => return Err(MigrateError::VersionMismatch(a.version)),
+                Some(m) if !m.checksum_matches(&a.checksum) => return Err(MigrateError::VersionMismatch(a.version)),
                 Some(_) => {}
                 None if self.ignore_missing => {}
                 None => return Err(MigrateError::VersionMissing(a.version)),
@@ -601,6 +608,28 @@ mod tests {
         let a = applied(&mig, &[1, 3]);
         assert!(matches!(mig.pending(&a, None), Err(MigrateError::VersionTooOld(2, 3))));
         assert_eq!(versions(lenient.pending(&a, None).unwrap()), [2]);
+    }
+
+    #[test]
+    fn line_endings_do_not_change_the_checksum() {
+        let (lf, crlf) = (
+            m(1, MigrationType::Simple, "CREATE TABLE t (id INT);\nSELECT 1;\n"),
+            m(1, MigrationType::Simple, "CREATE TABLE t (id INT);\r\nSELECT 1;\r\n"),
+        );
+        assert_eq!(lf.checksum, crlf.checksum, "a checkout on any OS records the same checksum");
+        // Records written before, from the file's bytes as they were, still match.
+        let legacy = Sha384::digest(crlf.sql.as_bytes()).to_vec();
+        assert!(crlf.checksum_matches(&legacy));
+        assert!(crlf.checksum_matches(&lf.checksum) && lf.checksum_matches(&crlf.checksum));
+        // An LF file's checksum is unchanged.
+        assert_eq!(*lf.checksum, *Sha384::digest(lf.sql.as_bytes()));
+        // A real change still mismatches.
+        let edited = m(1, MigrationType::Simple, "CREATE TABLE t (id BIGINT);\r\nSELECT 1;\r\n");
+        assert!(!edited.checksum_matches(&legacy) && !edited.checksum_matches(&lf.checksum));
+        let mig = Migrator { migrations: Cow::Owned(vec![crlf]), ..Migrator::from_static(&[]) };
+        let mut a = applied(&mig, &[1]);
+        a[0].checksum = legacy;
+        assert!(mig.validate(&a).is_ok());
     }
 
     #[test]

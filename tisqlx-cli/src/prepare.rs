@@ -36,6 +36,21 @@ fn manifest_path(args: &[String]) -> Option<&str> {
     })
 }
 
+/// Splits a `--target-dir` (`--target-dir X` or `--target-dir=X`) off the user's arguments:
+/// `prepare` passes its own, and cargo refuses the flag twice.
+fn split_target_dir(args: &[String]) -> (Option<PathBuf>, Vec<String>) {
+    let (mut dir, mut rest) = (None, Vec::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.strip_prefix("--target-dir") {
+            Some("") => dir = it.next().map(PathBuf::from),
+            Some(v) if v.starts_with('=') => dir = Some(PathBuf::from(&v[1..])),
+            _ => rest.push(a.clone()),
+        }
+    }
+    (dir, rest)
+}
+
 /// Whether the user's arguments name the packages to check (`-p app`, `-papp`, `--package=app`).
 fn names_packages(args: &[String]) -> bool {
     args.iter().any(|a| a.starts_with("--package") || (a.starts_with("-p") && !a.starts_with("--")))
@@ -136,10 +151,13 @@ pub async fn run(opts: PrepareOpts) -> anyhow::Result<()> {
     if ws.users.is_empty() {
         bail!("no workspace member depends on `tisqlx`; nothing to prepare");
     }
-    let staging = ws.target_dir.join("tisqlx-prepare");
+    // A `--target-dir` given to `prepare` moves its directories, like cargo's own setting.
+    let (user_target, check_args) = split_target_dir(&opts.args);
+    let target_dir = user_target.unwrap_or(ws.target_dir);
+    let staging = target_dir.join("tisqlx-prepare");
     // A dedicated target dir: cleaning there never invalidates the user's main
     // build (or deletes a running `tisqlx` binary built in this workspace).
-    let prepare_target = ws.target_dir.join("tisqlx-prepare-target");
+    let prepare_target = target_dir.join("tisqlx-prepare-target");
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging)?;
 
@@ -158,8 +176,8 @@ pub async fn run(opts: PrepareOpts) -> anyhow::Result<()> {
     let status = Command::new(cargo())
         .args(["check", "--target-dir"])
         .arg(&prepare_target)
-        .args(default_check_flags(&opts.args))
-        .args(&opts.args)
+        .args(default_check_flags(&check_args))
+        .args(&check_args)
         .env("DATABASE_URL", &url)
         .env("TISQLX_OFFLINE_DIR", &staging)
         // Override a `TISQLX_OFFLINE=true` from a .env file too.
@@ -218,6 +236,15 @@ mod tests {
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn user_target_dir_is_split_off() {
+        let (dir, rest) = split_target_dir(&args(&["--all-features", "--target-dir", "t", "-p", "app"]));
+        assert_eq!((dir, rest), (Some(PathBuf::from("t")), args(&["--all-features", "-p", "app"])));
+        let (dir, rest) = split_target_dir(&args(&["--target-dir=/x/y"]));
+        assert_eq!((dir, rest), (Some(PathBuf::from("/x/y")), vec![]));
+        assert_eq!(split_target_dir(&args(&["--workspace"])), (None, args(&["--workspace"])));
     }
 
     #[test]

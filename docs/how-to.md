@@ -108,7 +108,7 @@ let mut tx = pool.begin_with(&TxnOptions::stale_read(StaleRead::MaxStaleness(Dur
 |---|---|
 | `ExactStaleness(duration)` | as of exactly that long ago |
 | `MaxStaleness(duration)` | the freshest data no older than that (`TIDB_BOUNDED_STALENESS`) |
-| `At(NaiveDateTime)` | at that instant, in the session time zone |
+| `At(PrimitiveDateTime)` | at that instant, in the session time zone |
 | `Tso(tso)` | at that TiDB timestamp |
 
 ### Nested transactions
@@ -200,7 +200,7 @@ For example, an id that arrives as a `String`:
    let id: i64 = id.parse()?;
    query!("SELECT name FROM users WHERE id = ?", id)
    ```
-   Likewise `NaiveDate::parse_from_str(s, "%Y-%m-%d")?`, `serde_json::from_str(s)?`, and
+   Likewise `Date::parse(s, &Iso8601::DATE)?` (`time`'s `parsing` feature), `serde_json::from_str(s)?`, and
    `Uuid::parse_str(s)?`.
 2. **Convert in SQL.** A `?` inside a function call is not checked, and TiDB converts explicitly:
    ```rust
@@ -368,7 +368,7 @@ messages are written by hand from kvproto's release-8.5).
 
 ```toml
 [dependencies]
-tisqlx-rawkv = "0.2"
+tisqlx-rawkv = "0.3"
 ```
 
 ```rust

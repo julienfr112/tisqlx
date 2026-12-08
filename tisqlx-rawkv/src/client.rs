@@ -168,7 +168,7 @@ impl Backoff {
             log::debug!("RawKV retry now: {reason}");
             return Ok(());
         }
-        let exp = Duration::from_millis(2u64 << self.attempt.min(9)); // 4 ms .. ~1 s
+        let exp = Duration::from_millis(2u64 << self.attempt.min(9)); // 2 ms .. ~1 s
         let delay = hint.unwrap_or_default().max(exp).min(self.deadline - elapsed);
         self.attempt += 1;
         log::debug!("RawKV retry in {delay:?}: {reason}");
@@ -640,7 +640,16 @@ impl RawClient {
             self.invalidate_region(region.id());
             return Ok(Attempt::Retry { wait: None, reason: format!("region {} has no peer", region.id()) });
         };
-        let addr = self.store_addr(peer.store_id).await?;
+        let addr = match self.store_addr(peer.store_id).await {
+            Ok(addr) => addr,
+            // The store is gone (scaled in, tombstoned): the cached region names a stale peer,
+            // so route again from PD instead of failing every later request the same way.
+            Err(e @ (Error::NotFoundInPd(_) | Error::Pd { .. })) => {
+                self.invalidate_region(region.id());
+                return Ok(Attempt::Retry { wait: None, reason: format!("store {}: {e}", peer.store_id) });
+            }
+            Err(e) => return Err(e),
+        };
         req.set_context(kvrpcpb::Context {
             region_id: region.id(),
             region_epoch: region.meta.region_epoch.clone(),
@@ -703,7 +712,9 @@ impl RawClient {
             return Ok((fresh.then_some(Duration::ZERO), reason));
         }
         if let Some(busy) = e.server_is_busy {
-            return Ok((Some(Duration::from_millis(busy.backoff_ms)), format!("{reason} (busy: {})", busy.reason)));
+            // No hint (0) means "back off as usual", not the immediate retry of a known leader.
+            let hint = (busy.backoff_ms > 0).then(|| Duration::from_millis(busy.backoff_ms));
+            return Ok((hint, format!("{reason} (busy: {})", busy.reason)));
         }
         if e.store_not_match.is_some() {
             self.forget_store(peer.store_id);

@@ -154,6 +154,70 @@ fn row_and_value_decoders_never_panic() {
     }
 }
 
+/// Values shaped like numbers and dates, which random bytes almost never form: long digit
+/// strings reach number-parsing limits (a 30-digit integer used to panic in `Decimal`).
+#[test]
+fn structured_values_never_panic() {
+    let types: Vec<ColumnType> = (0..=255u8).filter_map(ColumnType::try_from_u8).collect();
+    let zones = [SessionZone::Utc, SessionZone::resolve("Europe/Paris", None)];
+    let mut corpus: Vec<String> = [
+        "",
+        "-",
+        "+",
+        ".",
+        "-0",
+        "1e400",
+        "-1e400",
+        "1e-400",
+        "NaN",
+        "inf",
+        "0x10",
+        "340282366920938463463374607431768211456",  // 2^128
+        "-170141183460469231731687303715884105729", // i128::MIN - 1
+        "79228162514264337593543950336",            // 2^96
+        "9999-12-31 23:59:59.999999",
+        "0000-00-00",
+        "10000-01-01",
+        "-1-01-01",
+        "2026-02-30",
+        "838:59:59.999999",
+        "-838:59:59",
+        "99999999:00:00",
+        "1:2:3:4",
+        "2026-01-02-03",
+        "00:00:60",
+        "24:00:00",
+        "2026-01-01 25:61:61.1234567",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for n in [19, 20, 29, 30, 39, 40, 80, 400] {
+        corpus.push("9".repeat(n));
+        corpus.push(format!("-{}", "9".repeat(n)));
+        corpus.push(format!("1{}", "0".repeat(n)));
+        corpus.push(format!("0.{}", "1".repeat(n)));
+        corpus.push(format!("{}.{}", "9".repeat(n), "9".repeat(n)));
+    }
+    for text in &corpus {
+        for &r#type in &types {
+            for unsigned in [false, true] {
+                let ti = TypeInfo {
+                    r#type,
+                    flags: ColumnFlags(if unsigned { ColumnFlags::UNSIGNED } else { 0 }),
+                    charset: 46,
+                    max_size: 0,
+                };
+                for zone in &zones {
+                    for format in [RowFormat::Text, RowFormat::Binary] {
+                        decode_all(ValueRef { bytes: Some(text.as_bytes()), format, type_info: &ti, zone });
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn decode_all(v: ValueRef<'_>) {
     use crate::decode::Decode;
     macro_rules! each {
@@ -188,13 +252,5 @@ fn decode_all(v: ValueRef<'_>) {
     each!(rust_decimal::Decimal);
     each!(bigdecimal::BigDecimal);
     each!(uuid::Uuid, uuid::fmt::Hyphenated);
-    each!(
-        chrono::NaiveDate,
-        chrono::NaiveDateTime,
-        chrono::NaiveTime,
-        chrono::TimeDelta,
-        chrono::DateTime<chrono::Utc>,
-        chrono::DateTime<chrono::FixedOffset>,
-        chrono::DateTime<chrono::Local>,
-    );
+    each!(time::Date, time::PrimitiveDateTime, time::Time, time::Duration, time::UtcDateTime, time::OffsetDateTime,);
 }

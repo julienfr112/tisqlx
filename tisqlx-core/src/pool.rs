@@ -231,7 +231,12 @@ async fn maintain(pool: std::sync::Weak<PoolInner>, period: Duration) {
             // Idle connections hold no permit: taking one keeps a concurrent `acquire` from
             // opening a connection too, which could exceed `max_connections`.
             let Ok(permit) = inner.semaphore.clone().try_acquire_owned() else { break };
-            match inner.open().await {
+            // Bounded like `acquire`: `connect_timeout` doesn't cover the `after_connect` hook, and
+            // a hung open would hold this permit and stop maintenance for the life of the pool.
+            match tokio::time::timeout(inner.options.acquire_timeout, inner.open())
+                .await
+                .unwrap_or_else(|_| Err(timed_out()))
+            {
                 Ok(live) => inner.release(live),
                 Err(e) => {
                     log::debug!("pool maintenance could not open a connection: {e}");

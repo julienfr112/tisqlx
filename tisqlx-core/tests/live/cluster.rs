@@ -80,7 +80,7 @@ async fn stale_reads_see_the_past() {
     let mut conn = a.connect().await.unwrap();
     conn.execute_raw("CREATE TABLE t (id INT PRIMARY KEY, v INT); INSERT INTO t VALUES (1, 1)").await.unwrap();
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    let before: chrono::NaiveDateTime = query_scalar("SELECT NOW(6)").fetch_one(&mut conn).await.unwrap();
+    let before: time::PrimitiveDateTime = query_scalar("SELECT NOW(6)").fetch_one(&mut conn).await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     conn.execute_raw("UPDATE t SET v = 2 WHERE id = 1").await.unwrap();
 

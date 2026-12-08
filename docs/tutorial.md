@@ -24,7 +24,7 @@ cargo new users && cd users
 ```toml
 # Cargo.toml
 [dependencies]
-tisqlx = "0.2"
+tisqlx = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 

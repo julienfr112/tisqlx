@@ -4,15 +4,15 @@ members = ["tisqlx-core", "tisqlx-macros", "tisqlx", "tisqlx-cli", "tisqlx-rawkv
 exclude = ["sqlx"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/julienfr112/tisqlx"
 rust-version = "1.88"
 
 [workspace.dependencies]
-tisqlx-core = { path = "tisqlx-core", version = "0.2.1" }
-tisqlx-macros = { path = "tisqlx-macros", version = "0.2.1" }
+tisqlx-core = { path = "tisqlx-core", version = "0.3.0" }
+tisqlx-macros = { path = "tisqlx-macros", version = "0.3.0" }
 tokio = { version = "1", features = ["net", "io-util", "rt", "sync", "time"] }
 futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["alloc", "std"] }
@@ -22,8 +22,8 @@ sha2 = "0.10"
 url = "2"
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }  # RUSTSEC-2026-0649/0650/0659
+time = { version = "0.3.47", default-features = false, features = ["std"] }
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
 bigdecimal = { version = "0.4", default-features = false, features = ["std"] }
 uuid = { version = "1", default-features = false, features = ["std"] }

@@ -14,10 +14,10 @@
 //! | `SET` | [`Set`], `String` |
 //! | `JSON` | `serde_json::Value`, [`Json<T>`], `&serde_json::value::RawValue` |
 //! | `VECTOR` | [`Vector`] |
-//! | `DATE` | `chrono::NaiveDate` (also a `DATETIME`/`TIMESTAMP` value at midnight; another time of day is an error) |
-//! | `DATETIME`, `TIMESTAMP` | `chrono::NaiveDateTime` (the wall time in the session zone) |
-//! | `TIMESTAMP`, `DATETIME` as an instant | `chrono::DateTime<Utc>`, `DateTime<FixedOffset>`, `DateTime<Local>` (converted from and to the session zone) |
-//! | `TIME` | `chrono::TimeDelta`, `std::time::Duration` (≥ 0), `chrono::NaiveTime` (< 24h) |
+//! | `DATE` | `time::Date` (also a `DATETIME`/`TIMESTAMP` value at midnight; another time of day is an error) |
+//! | `DATETIME`, `TIMESTAMP` | `time::PrimitiveDateTime` (the wall time in the session zone) |
+//! | `TIMESTAMP`, `DATETIME` as an instant | `time::UtcDateTime`, `time::OffsetDateTime` (converted from and to the session zone; decoded at the session offset) |
+//! | `TIME` | `time::Duration`, `std::time::Duration` (≥ 0), `time::Time` (< 24h) |
 //! | `BINARY(16)` | `uuid::Uuid` (inferred by the query macros) |
 //! | `CHAR(36)` | `uuid::Uuid` (read only: it binds as bytes), `uuid::fmt::Hyphenated` |
 //! | `BIGINT UNSIGNED` | [`Tso`](crate::tidb::Tso) (TiDB timestamp oracle value) |
@@ -54,7 +54,6 @@ macro_rules! forward_type {
 
 mod bigdecimal;
 mod bytes;
-mod chrono;
 mod decimal;
 mod float;
 mod int;
@@ -62,6 +61,7 @@ mod json;
 mod set;
 mod str;
 pub(crate) mod temporal;
+mod time;
 mod uuid;
 mod vector;
 

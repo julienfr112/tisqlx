@@ -182,7 +182,34 @@ were fixed by inspection only.
   pool tests check `size()` after a `max_lifetime` replacement, but the old transient
   over-count would not reliably fail them.
 
+- **A `time_zone` session variable is followed.** `session_var("time_zone", …)` (or
+  `?time_zone=` in the URL) is set after `timezone`, so the client now re-reads the zone instead
+  of assuming UTC and shifting every instant: live `time_zone_session_variable_is_followed`.
+- **An integer text too wide for `Decimal` is an error, not a panic,** and the hostile-input
+  test also feeds number- and date-shaped values (long digit strings): unit
+  `robustness::structured_values_never_panic`.
+- **(no test)** Pool maintenance bounds each new connection by `acquire_timeout`: a hung
+  `after_connect` hook or time-zone reload used to hold a permit and stop maintenance for good.
+- **RawKV:** a region whose store PD no longer knows is dropped from the cache and routed
+  again, and a `ServerIsBusy` without a hint backs off instead of retrying at once **(no test)**.
+- **The clear-text password plugin needs a safe channel.** `mysql_clear_password` is answered
+  over a Unix socket or verified TLS, over unverified TLS only with `enable-cleartext-plugin`,
+  and never over plain TCP: unit `cleartext_needs_a_socket_verified_tls_or_an_opt_in`.
+- **Migration checksums ignore line endings,** and checksums recorded before (from the raw
+  bytes) still match: unit `line_endings_do_not_change_the_checksum`.
+- **`time` replaces `chrono`** (unmaintained, RUSTSEC-2026-0543): `Date`, `PrimitiveDateTime`,
+  `UtcDateTime` (inferred for `TIMESTAMP`), `OffsetDateTime` (at the session offset), `Time`
+  and `Duration`. `DateTime<Local>` has no sound equivalent in `time` and is gone. Covered by
+  the live `types::*`, `timezone::*` and `bulk::*` tests, the cluster stale-read test, and unit
+  `stale_read_at_is_a_quoted_wall_time`.
+
 **Macros and offline data**
+- **Tuple `FromRow` fields count only the columns read:** a `skip` or `flatten` field no longer
+  shifts the next fields' positions: `tisqlx/tests/macros.rs`
+  (`tuple_positions_skip_fields_without_a_column`).
+- **`tisqlx prepare -- --target-dir X` works:** the directory replaces the default base of
+  prepare's own directories instead of being passed to cargo twice: unit
+  `user_target_dir_is_split_off`.
 - **Bind arguments are type-checked** where the analyzer finds the column next to a `?`:
   unit `params::tests` and `bind_check::tests`, acceptance in `tisqlx/tests/macros.rs`
   (`bind_arguments_of_compatible_types`), rejection in `tests/ui-query/bind_types.rs`.

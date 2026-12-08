@@ -31,7 +31,7 @@ nothing else.
 
 ```toml
 [dependencies]
-tisqlx = "0.2"
+tisqlx = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 
@@ -67,7 +67,7 @@ A complete service in one file, with axum: [`tisqlx/examples/axum.rs`](tisqlx/ex
 
 | crate | role |
 |---|---|
-| `tisqlx` | facade: re-exports and macros. No cargo features: `chrono`, `rust_decimal`, `bigdecimal` and `uuid` are always there, re-exported under `tisqlx::types` |
+| `tisqlx` | facade: re-exports and macros. No cargo features: `time`, `rust_decimal`, `bigdecimal` and `uuid` are always there, re-exported under `tisqlx::types` |
 | `tisqlx-core` | driver: wire protocol, auth, TLS, types, pool, transactions, TiDB features, migrations |
 | `tisqlx-macros` | `query!` family, `migrate!`, `#[derive(FromRow, Type)]`, `#[tisqlx::test]` (proc-macro crate, used through `tisqlx`) |
 | `tisqlx-cli` | `tisqlx` binary: `database`, `migrate`, `prepare` |

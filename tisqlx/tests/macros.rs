@@ -5,7 +5,7 @@
 //! queries needs the dedicated test TiDB (`TISQLX_TEST_URL`), else they are skipped.
 
 use tisqlx::types::Decimal;
-use tisqlx::types::chrono::{NaiveDate, NaiveDateTime};
+use tisqlx::types::time::{Date, Month, PrimitiveDateTime};
 use tisqlx::{FromRow, Pool};
 
 static MIGRATOR: tisqlx::migrate::Migrator = tisqlx::migrate!("tests/migrations");
@@ -202,7 +202,7 @@ async fn query_macros() {
     let _: Option<String> = row.email;
     let _: String = row.status;
     assert_eq!(row.score, Decimal::new(1250, 2));
-    let _: NaiveDateTime = row.created_at;
+    let _: PrimitiveDateTime = row.created_at;
 
     // query_as! into a struct.
     let u = tisqlx::query_as!(User, "SELECT id, name, email, score FROM users WHERE id = ?", id)
@@ -327,7 +327,7 @@ fn by_name<T: tisqlx::Encode + Sync>(name: T) -> impl Sync {
 async fn bind_arguments_of_compatible_types() {
     let Some(pool) = pool().await else { return };
     let mut tx = pool.begin().await.unwrap();
-    let since = NaiveDate::from_ymd_opt(2000, 1, 1).unwrap();
+    let since = Date::from_calendar_date(2000, Month::January, 1).unwrap();
     let n: i64 = tisqlx::query_scalar!(
         "SELECT COUNT(*) FROM users WHERE id > ? AND name <> ? AND email <=> ? AND score >= ? AND status IN (?, ?) AND created_at >= ? LIMIT ?",
         // any integer for BIGINT and DECIMAL, `Option`, `&str`, a derived enum, a date for DATETIME
@@ -390,4 +390,16 @@ async fn bind_arguments_of_compatible_types() {
     .await
     .unwrap();
     tx.rollback().await.unwrap();
+}
+
+/// Tuple fields are read by position, counting only the fields that read a column.
+#[derive(Debug, FromRow)]
+struct SkipFirst(#[tisqlx(skip)] Option<String>, i64, i64);
+
+#[tokio::test]
+#[ignore = "needs a TiDB: run with `make test-live`"]
+async fn tuple_positions_skip_fields_without_a_column() {
+    let Some(pool) = pool().await else { return };
+    let row: SkipFirst = tisqlx::query_as("SELECT 7, 8").fetch_one(&pool).await.unwrap();
+    assert_eq!((row.0, row.1, row.2), (None, 7, 8));
 }
