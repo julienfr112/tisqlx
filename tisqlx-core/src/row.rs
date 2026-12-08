@@ -23,15 +23,24 @@ pub enum RowFormat {
 pub(crate) struct ResultColumns {
     pub(crate) columns: Vec<Column>,
     names: HashMap<String, usize>,
+    /// The definition packets as received: a cached statement's next result is compared with
+    /// these bytes instead of being decoded (several strings per column) only to be compared.
+    pub(crate) raw: Vec<Vec<u8>>,
 }
 
 impl ResultColumns {
-    pub(crate) fn new(columns: Vec<Column>) -> Self {
+    pub(crate) fn new(columns: Vec<Column>, raw: Vec<Vec<u8>>) -> Self {
         let mut names = HashMap::with_capacity(columns.len());
         for (i, c) in columns.iter().enumerate() {
             names.entry(c.name.clone()).or_insert(i);
         }
-        Self { columns, names }
+        Self { columns, names, raw }
+    }
+
+    /// Decode definition packets.
+    pub(crate) fn decode(raw: Vec<Vec<u8>>) -> Result<Self> {
+        let columns = raw.iter().map(|p| Column::decode(p)).collect::<Result<Vec<_>>>()?;
+        Ok(Self::new(columns, raw))
     }
 }
 

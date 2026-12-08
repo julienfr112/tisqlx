@@ -142,3 +142,20 @@ async fn err(conn: &mut TiConnection, sql: &str) -> DatabaseError {
     assert!(d.to_string().starts_with(&d.code.to_string()), "{d}");
     d
 }
+
+#[tokio::test]
+#[ignore = "needs a TiDB: run with `make test-live`"]
+async fn cached_statements_share_their_column_metadata() {
+    // A cached statement's result metadata is matched by its bytes and reused, not decoded
+    // again on every execute: rows of later executes share one column list.
+    require_db!();
+    let mut conn = TiConnection::connect(&base_url()).await.unwrap();
+    let sql = "SELECT 1 AS a, 'x' AS b, ? AS c";
+    let mut lists = Vec::new();
+    for i in 0..3i64 {
+        let row = query(sql).bind(i).fetch_one(&mut conn).await.unwrap();
+        assert_eq!(row.get::<i64, _>("c"), i);
+        lists.push(row.columns().as_ptr());
+    }
+    assert_eq!(lists[1], lists[2], "the third execute decoded the metadata again");
+}

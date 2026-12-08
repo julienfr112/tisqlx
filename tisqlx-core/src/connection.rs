@@ -86,7 +86,8 @@ enum Phase {
 
 enum Msg {
     Done(OkPacket),
-    Columns(Vec<ColumnDefinition>),
+    /// The raw definition packets: decoded by the caller unless they match a cached statement's.
+    Columns(Vec<Vec<u8>>),
     Row(Vec<u8>),
 }
 
@@ -708,12 +709,12 @@ impl TiConnection {
                             if n > MAX_COLUMNS {
                                 return Err(Error::protocol(format!("invalid column count {n}")));
                             }
-                            let mut defs = Vec::with_capacity(n);
+                            let mut raw = Vec::with_capacity(n);
                             for _ in 0..n {
-                                defs.push(ColumnDefinition::decode(&self.recv().await?)?);
+                                raw.push(self.recv().await?);
                             }
                             self.phase = if self.deprecate_eof() { Phase::Rows } else { Phase::ColumnsEof };
-                            return Ok(Msg::Columns(defs));
+                            return Ok(Msg::Columns(raw));
                         }
                     }
                 }
@@ -751,22 +752,22 @@ impl TiConnection {
             return Err(self.err_packet(&packet));
         }
         let ok = PrepareOk::decode(&packet)?;
-        let params = self.recv_definitions(ok.params).await?;
-        let columns = self.recv_definitions(ok.columns).await?;
+        let params = ResultColumns::decode(self.recv_definitions(ok.params).await?)?.columns;
+        let columns = ResultColumns::decode(self.recv_definitions(ok.columns).await?)?;
         self.phase = Phase::Idle;
-        Ok(StatementInfo { id: ok.statement_id, params, columns: Arc::new(ResultColumns::new(columns)) })
+        Ok(StatementInfo { id: ok.statement_id, params, columns: Arc::new(columns) })
     }
 
-    /// `n` column definitions of a PREPARE response, then the EOF (unless DEPRECATE_EOF).
-    async fn recv_definitions(&mut self, n: u16) -> Result<Vec<ColumnDefinition>> {
-        let mut defs = Vec::with_capacity(n as usize);
+    /// The `n` raw definition packets of a PREPARE response, then the EOF (unless DEPRECATE_EOF).
+    async fn recv_definitions(&mut self, n: u16) -> Result<Vec<Vec<u8>>> {
+        let mut raw = Vec::with_capacity(n as usize);
         for _ in 0..n {
-            defs.push(ColumnDefinition::decode(&self.stream.recv_packet().await?)?);
+            raw.push(self.stream.recv_packet().await?);
         }
         if n > 0 && !self.deprecate_eof() {
             self.stream.recv_packet().await?;
         }
-        Ok(defs)
+        Ok(raw)
     }
 
     async fn prepare_cached(&mut self, sql: &str, use_cache: bool) -> Result<Arc<StatementInfo>> {
@@ -852,7 +853,7 @@ where
         use_cache,
         format: None,
         cached: None,
-        columns: Arc::new(ResultColumns::new(Vec::new())),
+        columns: Arc::new(ResultColumns::new(Vec::new(), Vec::new())),
         retried: false,
         yielded: false,
         finished: false,
@@ -943,11 +944,27 @@ impl<C: DerefMut<Target = TiConnection>> Run<'_, C> {
                         last_insert_id: ok.last_insert_id,
                     })));
                 }
-                Msg::Columns(defs) => {
+                Msg::Columns(raw) => {
+                    // Reuse only identical metadata: flags (UNSIGNED) and charset (binary)
+                    // matter for decoding. Comparing the bytes skips decoding on a cache hit.
                     self.columns = match &self.cached {
-                        // Reuse only identical metadata: flags (UNSIGNED) and charset (binary) matter for decoding.
-                        Some(c) if c.columns == defs => c.clone(),
-                        _ => Arc::new(ResultColumns::new(defs)),
+                        Some(c) if c.raw == raw => c.clone(),
+                        _ => {
+                            let fresh = Arc::new(ResultColumns::decode(raw)?);
+                            // The result's metadata, not the PREPARE answer's, is what the next
+                            // execute will match (TiDB may encode the two differently).
+                            if self.cached.is_some()
+                                && let Some((stmt, _)) = conn.cache.map.get_mut(&*self.sql)
+                            {
+                                *stmt = Arc::new(StatementInfo {
+                                    id: stmt.id,
+                                    params: stmt.params.clone(),
+                                    columns: fresh.clone(),
+                                });
+                                self.cached = Some(fresh.clone());
+                            }
+                            fresh
+                        }
                     };
                 }
                 Msg::Row(payload) => {

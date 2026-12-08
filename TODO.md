@@ -52,9 +52,6 @@ it is tested.
 - [ ] **P3: Allocations on every packet.** `recv_packet` allocates and zero-fills a fresh `Vec`
   per packet.
   *Fix:* reuse a buffer for control packets.
-- [ ] **P3: Column definitions on cache hits.** They are fully decoded on every execute of a
-  cached statement, only to be compared.
-  *Fix:* compare the raw bytes.
 - [ ] **P3:** each row allocates a second `Vec` of value ranges; use compact offsets.
 - [ ] **P3:** `send_execute` copies the bind payload once more. This only matters for large binds.
 - [ ] **P3:** statement-cache eviction is O(capacity). Use an LRU list.
@@ -285,6 +282,12 @@ were fixed by inspection only.
   times clamped to the transition).
 - Tests: unit `tz::tests`; live `timezone::*` (round trips in Europe/Paris, and DST parity with
   `UNIX_TIMESTAMP` in Paris and New York).
+
+**Performance**
+- **Cached statements compare result metadata by its bytes** instead of decoding several
+  strings per column on every execute, and keep the result's metadata (which TiDB may encode
+  differently from the PREPARE answer): about 30% less client CPU per query with 8 columns
+  (18.6 → 13 µs, TLS off, single connection). Live `cached_statements_share_their_column_metadata`.
 
 **Features** (described in [docs/](docs/README.md))
 - **`BulkInsert`:** unit tests for statement building and the time-zone offsets of appended
