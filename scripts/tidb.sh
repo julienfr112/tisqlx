@@ -14,11 +14,15 @@
 # CLUSTER_DB, CLUSTER_KV and CLUSTER_TIFLASH change the topology: `make bench-cluster`
 # uses 1 TiDB and 3 TiKV (3 replicas, as in production), no TiFlash, at offset 20000.
 #
-#   scripts/tidb.sh rawkv-up | rawkv-down | rawkv-pd
+#   scripts/tidb.sh rawkv-install | rawkv-up | rawkv-down | rawkv-pd
 #
 # `rawkv-up` starts the RawKV tier: a TiKV-only playground (1 PD, 1 TiKV, no TiDB) at port
 # offset $RAWKV_PORT_OFFSET (30000), with `storage.enable-ttl` so TTLs can be tested. That
 # setting (API V1TTL) is for RawKV-only clusters (kvproto: "only available to RawKV").
+#
+# `cluster-install` and `rawkv-install` download the tiup components up front, retrying: the
+# tiup mirror now and then serves a root.json that fails signature checks ("no trusted root in
+# the local manifests"), and a playground that has to download a component itself then dies.
 set -euo pipefail
 
 TIDB_VERSION="${TIDB_VERSION:-v8.5.8}"
@@ -107,6 +111,29 @@ cluster_url() {
   (IFS=,; echo "tidb://root@${hosts[*]}")
 }
 
+# Runs tiup with the given arguments, up to 3 times (see the header on the tiup mirror).
+tiup_retry() {
+  local i
+  for i in 1 2 3; do
+    tiup "$@" && return 0
+    echo "tiup $* failed (attempt $i of 3)" >&2
+    [ "$i" -lt 3 ] && sleep $((i * 10))
+  done
+  return 1
+}
+
+# Waits up to $2 seconds for the readiness check $1, giving up early if the playground
+# started with pid $3 exits. 0 once ready.
+wait_playground() {
+  local check="$1" seconds="$2" pid="$3"
+  for _ in $(seq 1 $((seconds / 2))); do
+    if "$check"; then return 0; fi
+    kill -0 "$pid" 2>/dev/null || { echo "tiup playground exited" >&2; return 1; }
+    sleep 2
+  done
+  return 1
+}
+
 port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 
 # Ready once TiDB answers on its status port and PD lists every TiKV and TiFlash store as Up.
@@ -131,10 +158,7 @@ cluster_up() {
   nohup tiup playground "$TIDB_VERSION" --db "$CLUSTER_DB" --kv "$CLUSTER_KV" --pd 1 --tiflash "$CLUSTER_TIFLASH" \
     --without-monitor --port-offset "$CLUSTER_PORT_OFFSET" >"$CLUSTER_STATE/playground.log" 2>&1 &
   echo $! >"$CLUSTER_STATE/playground.pid"
-  for _ in $(seq 1 120); do
-    if cluster_ready; then echo "cluster ready: $(cluster_urls)"; return 0; fi
-    sleep 2
-  done
+  if wait_playground cluster_ready 240 $!; then echo "cluster ready: $(cluster_urls)"; return 0; fi
   echo "cluster did not become ready; see $CLUSTER_STATE/playground.log" >&2
   return 1
 }
@@ -142,7 +166,7 @@ cluster_up() {
 # Download the playground and its components. `cluster-up` would fetch them too, but inside
 # its readiness wait: on a machine without them (CI) that wait then runs out.
 cluster_install() {
-  tiup install playground "tidb:$TIDB_VERSION" "pd:$TIDB_VERSION" "tikv:$TIDB_VERSION" "tiflash:$TIDB_VERSION"
+  tiup_retry install playground "tidb:$TIDB_VERSION" "pd:$TIDB_VERSION" "tikv:$TIDB_VERSION" "tiflash:$TIDB_VERSION"
 }
 
 cluster_down() {
@@ -168,6 +192,10 @@ rawkv_ready() {
   curl -sf "http://$(rawkv_pd)/pd/api/v1/regions/count" | grep -q '"count": *[1-9]'
 }
 
+rawkv_install() {
+  tiup_retry install playground "pd:$TIDB_VERSION" "tikv:$TIDB_VERSION"
+}
+
 rawkv_up() {
   if rawkv_ready; then echo "RawKV cluster already running: PD $(rawkv_pd)"; return 0; fi
   for p in 2379 2380 20160 20180; do
@@ -186,10 +214,7 @@ TOML
     --kv.config "$RAWKV_STATE/tikv.toml" --port-offset "$RAWKV_PORT_OFFSET" \
     >"$RAWKV_STATE/playground.log" 2>&1 &
   echo $! >"$RAWKV_STATE/playground.pid"
-  for _ in $(seq 1 150); do
-    if rawkv_ready; then echo "RawKV cluster ready: PD $(rawkv_pd)"; return 0; fi
-    sleep 2
-  done
+  if wait_playground rawkv_ready 300 $!; then echo "RawKV cluster ready: PD $(rawkv_pd)"; return 0; fi
   echo "RawKV cluster did not become ready; see $RAWKV_STATE/playground.log" >&2
   return 1
 }
@@ -214,8 +239,9 @@ case "${1:-}" in
   cluster-down) cluster_down ;;
   cluster-urls) cluster_urls ;;
   cluster-url) cluster_url ;;
+  rawkv-install) rawkv_install ;;
   rawkv-up) rawkv_up ;;
   rawkv-down) rawkv_down ;;
   rawkv-pd) rawkv_pd ;;
-  *) echo "usage: $0 up|down|status|url|cluster-install|cluster-up|cluster-down|cluster-urls|cluster-url|rawkv-up|rawkv-down|rawkv-pd" >&2; exit 2 ;;
+  *) echo "usage: $0 up|down|status|url|cluster-install|cluster-up|cluster-down|cluster-urls|cluster-url|rawkv-install|rawkv-up|rawkv-down|rawkv-pd" >&2; exit 2 ;;
 esac
