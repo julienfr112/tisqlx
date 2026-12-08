@@ -30,7 +30,10 @@ Tests never touch a shared server. `make db-up` starts a dedicated TiDB v8.5.8 w
 
 - It runs standalone (unistore, no PD/TiKV) on port **4100**, with its state in `target/tidb`.
   `TIDB_PORT=4200` on the `make` command line moves it (pass it to the test targets too).
-- It has TLS (`auto-tls`) and a Unix socket at `target/tidb/tidb.sock`.
+- It has TLS and a Unix socket at `target/tidb/tidb.sock`. Its certificate comes from a test CA
+  that `scripts/tidb.sh` creates with `openssl` in `target/tidb/tls/` (kept across restarts),
+  valid for the IP 127.0.0.1 only: the live tests check `verify-ca` and `verify-identity`
+  against it (`TISQLX_TEST_SSL_CA`, set by `make test-live`).
 - It uses the tiup `tidb-server` binary (`tiup install tidb:v8.5.8`), or docker with
   `TIDB_RUNNER=docker`. The docker server has no Unix socket, so socket auth is not tested
   there; CI uses docker.

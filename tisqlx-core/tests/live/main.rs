@@ -2,6 +2,7 @@
 
 mod common;
 
+mod api;
 mod bulk;
 mod cluster;
 mod connection;

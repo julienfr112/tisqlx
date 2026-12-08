@@ -49,14 +49,19 @@ where
         let server: ConnectOptions = url.parse::<ConnectOptions>().expect("invalid DATABASE_URL").no_database();
         let db = database_name(path);
         let mut admin = TiConnection::connect_with(&server).await.expect("connect to DATABASE_URL");
-        // `GET_LOCK` names are limited to 64 characters. -1: wait as long as the other run takes.
+        // `GET_LOCK` names are limited to 64 characters. TiDB caps the wait (at an hour), so
+        // ask again until the other run is done.
         let lock = format!("tisqlx_test_{}", crate::util::hex(&Sha256::digest(db.as_bytes())[..12]));
-        let locked: Option<i64> = crate::query::query_scalar("SELECT GET_LOCK(?, -1)")
-            .bind(&lock)
-            .fetch_one(&mut admin)
-            .await
-            .expect("lock the test database");
-        assert_eq!(locked, Some(1), "could not lock the test database");
+        loop {
+            let locked: Option<i64> = crate::query::query_scalar("SELECT GET_LOCK(?, 3600)")
+                .bind(&lock)
+                .fetch_one(&mut admin)
+                .await
+                .expect("lock the test database");
+            if locked == Some(1) {
+                break;
+            }
+        }
         admin
             .execute_raw(&format!("DROP DATABASE IF EXISTS {0}; CREATE DATABASE {0}", quote_ident(&db)))
             .await

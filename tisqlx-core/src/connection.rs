@@ -240,7 +240,16 @@ impl TiConnection {
         };
         let mut stream = PacketStream::new(socket);
 
-        let handshake = Handshake::decode(&stream.recv_packet().await?)?;
+        // A garbled first packet means this server (or a proxy in front of it) is broken: an I/O
+        // error, so that connecting moves on to the next host. Later protocol errors (an
+        // unsupported auth plugin...) would happen on every host, and stay protocol errors.
+        let first = stream.recv_packet().await.and_then(|p| Handshake::decode(&p));
+        let handshake = first.map_err(|e| match e {
+            Error::Protocol(msg) => {
+                Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("invalid handshake: {msg}")))
+            }
+            other => other,
+        })?;
         log::debug!(
             "server handshake: version={:?} capabilities={:#x} plugin={:?}",
             handshake.server_version,
@@ -443,10 +452,10 @@ impl TiConnection {
         self.status & status::IN_TRANS != 0
     }
 
-    /// An explicit transaction is open: a [`Transaction`](crate::Transaction), or a `BEGIN`
-    /// with autocommit on. With autocommit off, any statement opens one implicitly.
-    pub(crate) fn in_explicit_transaction(&self) -> bool {
-        self.transaction_depth > 0 || (self.in_transaction() && self.status & status::AUTOCOMMIT != 0)
+    /// A transaction is open, server-side or as a [`Transaction`](crate::Transaction) (whose
+    /// server transaction may have been ended by DDL).
+    pub(crate) fn in_any_transaction(&self) -> bool {
+        self.transaction_depth > 0 || self.in_transaction()
     }
 
     /// `true` if the connection is unusable: an operation was cancelled while waiting for the
@@ -1005,13 +1014,13 @@ impl fmt::Display for Target {
 }
 
 /// Whether a connect error is about that server only, so the next one is worth trying.
-/// A connection error that another server may not have: a network error, a server that is
-/// full or shutting down, a garbled handshake (a half-dead server or proxy), or a TiDB too
-/// old for tisqlx (one not yet upgraded, during a rolling upgrade).
+/// A connection error that another server may not have: a network error (a garbled
+/// handshake counts as one, see `establish`), a server that is full or shutting down, or a
+/// TiDB too old for tisqlx (one not yet upgraded, during a rolling upgrade).
 fn is_host_specific(e: &Error) -> bool {
     use crate::error::codes::{NORMAL_SHUTDOWN, SERVER_SHUTDOWN, TOO_MANY_CONNECTIONS};
     match e {
-        Error::Io(_) | Error::Protocol(_) | Error::UnsupportedTiDb(_) => true,
+        Error::Io(_) | Error::UnsupportedTiDb(_) => true,
         Error::Database(e) => matches!(e.code, TOO_MANY_CONNECTIONS | SERVER_SHUTDOWN | NORMAL_SHUTDOWN),
         _ => false,
     }

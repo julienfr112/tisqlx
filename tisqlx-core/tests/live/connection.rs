@@ -256,3 +256,36 @@ async fn quoted_strings_read_back_in_both_backslash_modes() {
         }
     }
 }
+
+#[tokio::test]
+#[ignore = "needs a TiDB: run with `make test-live`"]
+async fn certificates_are_verified_against_a_ca() {
+    // The test server's certificate is signed by the CA in `TISQLX_TEST_SSL_CA`, for the IP
+    // 127.0.0.1 only (scripts/tidb.sh).
+    require_db!();
+    let Some(ca) = std::env::var_os("TISQLX_TEST_SSL_CA").map(std::path::PathBuf::from).filter(|p| p.exists()) else {
+        eprintln!("skipped: TISQLX_TEST_SSL_CA is not set");
+        return;
+    };
+    let base: ConnectOptions = base_url().parse().unwrap();
+    let by_ip = base.clone().host("127.0.0.1");
+    let by_name = base.clone().host("localhost");
+    let connects = |o: ConnectOptions| async move { o.connect().await.map(drop) };
+    // verify-ca checks the chain only: any name passes.
+    connects(by_ip.clone().ssl_mode(SslMode::VerifyCa).ssl_ca(&ca)).await.unwrap();
+    connects(by_name.clone().ssl_mode(SslMode::VerifyCa).ssl_ca(&ca)).await.unwrap();
+    // verify-identity also checks the name.
+    connects(by_ip.clone().ssl_mode(SslMode::VerifyIdentity).ssl_ca(&ca)).await.unwrap();
+    let wrong_name = connects(by_name.ssl_mode(SslMode::VerifyIdentity).ssl_ca(&ca)).await;
+    assert!(matches!(&wrong_name, Err(Error::Tls(e)) if e.to_string().contains("not valid for")), "{wrong_name:?}");
+    // Without the CA, the chain does not verify.
+    let unknown_ca = connects(by_ip.clone().ssl_mode(SslMode::VerifyCa)).await;
+    assert!(matches!(unknown_ca, Err(Error::Tls(_))), "{unknown_ca:?}");
+    // A CA file that is not PEM is a TLS configuration error, not a silent fallback.
+    let not_pem = std::env::temp_dir().join("tisqlx_not_a_ca.pem");
+    std::fs::write(&not_pem, "-----BEGIN CERTIFICATE-----\nnot base64!\n-----END CERTIFICATE-----\n").unwrap();
+    let bad = connects(by_ip.clone().ssl_mode(SslMode::VerifyCa).ssl_ca(&not_pem)).await;
+    assert!(matches!(bad, Err(Error::Tls(_))), "{bad:?}");
+    let missing = connects(by_ip.ssl_mode(SslMode::VerifyCa).ssl_ca("/nonexistent/ca.pem")).await;
+    assert!(matches!(&missing, Err(Error::Tls(e)) if e.to_string().contains("reading")), "{missing:?}");
+}

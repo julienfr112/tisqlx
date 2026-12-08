@@ -30,6 +30,7 @@ CLI         := cargo run -q -p tisqlx-cli --
 
 # Live tier: tests run against the test DB, and the query macros are checked online too.
 LIVE_ENV := TISQLX_TEST_URL=$(TEST_URL) TISQLX_TEST_SOCKET="$(TEST_SOCKET)" TISQLX_TEST_REQUIRE=1 \
+	TISQLX_TEST_SSL_CA=$(CURDIR)/target/tidb/tls/ca.pem \
 	DATABASE_URL=$(MACROS_URL) TISQLX_OFFLINE=false
 
 .PHONY: help doc bench bench-cluster db-up db-down db-cluster db-cluster-down test-cluster db-rawkv db-rawkv-down test-rawkv fmt lint test-unit test test-live macros-db prepare prepare-check msrv audit coverage ci

@@ -278,9 +278,14 @@ async fn refused_inside_a_transaction() {
     conn.execute_raw("BEGIN").await.unwrap();
     assert!(matches!(m.run_on(&mut conn).await, Err(MigrateError::InTransaction)));
     conn.execute_raw("ROLLBACK").await.unwrap();
-    // With autocommit off, a statement opens a transaction implicitly: still allowed.
+    // With autocommit off, a statement opens a transaction implicitly: refused while it is
+    // open, whether it wrote or not (`BEGIN` or not), allowed once committed.
     conn.execute_raw("SET autocommit = 0").await.unwrap();
-    query_scalar::<i64>("SELECT 1").fetch_one(&mut conn).await.unwrap();
+    query("INSERT INTO t VALUES (2)").execute(&mut conn).await.unwrap();
+    assert!(matches!(m.run_on(&mut conn).await, Err(MigrateError::InTransaction)));
+    conn.execute_raw("ROLLBACK; BEGIN; INSERT INTO t VALUES (3)").await.unwrap();
+    assert!(matches!(m.run_on(&mut conn).await, Err(MigrateError::InTransaction)));
+    conn.execute_raw("ROLLBACK").await.unwrap();
     m.run_on(&mut conn).await.unwrap();
     let n: i64 = query_scalar("SELECT COUNT(*) FROM t").fetch_one(&mut conn).await.unwrap();
     assert_eq!(n, 0, "the rolled-back insert was not committed by the migrator");

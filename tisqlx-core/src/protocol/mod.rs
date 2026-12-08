@@ -29,7 +29,6 @@ pub(crate) mod caps {
 
 pub(crate) mod status {
     pub const IN_TRANS: u16 = 0x0001;
-    pub const AUTOCOMMIT: u16 = 0x0002;
     pub const MORE_RESULTS_EXISTS: u16 = 0x0008;
 }
 

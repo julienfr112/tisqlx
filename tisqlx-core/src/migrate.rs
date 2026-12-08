@@ -68,7 +68,10 @@ pub enum MigrateError {
     #[error("could not acquire the migration lock within {0:?}")]
     LockTimeout(Duration),
 
-    #[error("migrations can't run inside a transaction: their DDL would commit it; commit or roll back first")]
+    #[error(
+        "migrations can't run inside a transaction (with autocommit off, any statement opens one): \
+         they would commit it; commit or roll back first"
+    )]
     InTransaction,
 }
 
@@ -411,9 +414,10 @@ impl Migrator {
         ) -> futures_core::future::BoxFuture<'c, Result<(), MigrateError>>,
     {
         self.check_mix()?;
-        // The migrations table's `CREATE TABLE` and the migrations' DDL commit implicitly: the
-        // caller's open transaction would be committed, and its later rollback do nothing.
-        if conn.in_explicit_transaction() {
+        // The migrations table's `CREATE TABLE`, the migrations' DDL and the bookkeeping's
+        // `COMMIT` would commit the caller's open transaction, and its later rollback do nothing.
+        // With autocommit off, any statement opens one: the caller commits or rolls back first.
+        if conn.in_any_transaction() {
             return Err(MigrateError::InTransaction);
         }
         let db: Option<String> = crate::query::query_scalar("SELECT DATABASE()").fetch_one(&mut *conn).await?;

@@ -65,8 +65,8 @@ pub enum Error {
 
     /// [`BulkInsert::execute`](crate::bulk::BulkInsert::execute) failed after batches were
     /// committed (outside a transaction): those `rows_written` rows stay in the table.
-    /// [`as_database_error`](Self::as_database_error) and [`is_retryable`](Self::is_retryable)
-    /// look at `source`.
+    /// [`as_database_error`](Self::as_database_error) looks at `source`, but it is never
+    /// [retryable](Self::is_retryable): running the load again would insert those rows twice.
     #[error("bulk insert failed after {rows_written} rows were committed: {source}")]
     BulkPartial {
         rows_written: u64,
@@ -90,7 +90,7 @@ impl Error {
     /// Covers TiDB optimistic write conflicts, pessimistic deadlocks and lock
     /// wait timeouts, and schema-changed-during-commit errors.
     pub fn is_retryable(&self) -> bool {
-        self.as_database_error().is_some_and(DatabaseError::is_retryable)
+        !matches!(self, Error::BulkPartial { .. }) && self.as_database_error().is_some_and(DatabaseError::is_retryable)
     }
 
     pub(crate) fn protocol(msg: impl fmt::Display) -> Self {
@@ -114,8 +114,11 @@ impl From<crate::migrate::MigrateError> for Error {
 pub fn is_retryable(error: &(dyn std::error::Error + 'static)) -> bool {
     let mut current = Some(error);
     while let Some(e) = current {
-        if e.downcast_ref::<Error>().is_some_and(Error::is_retryable) {
-            return true;
+        match e.downcast_ref::<Error>() {
+            // Its source may be retryable, the load as a whole is not.
+            Some(Error::BulkPartial { .. }) => return false,
+            Some(e) if e.is_retryable() => return true,
+            _ => {}
         }
         current = e.source();
     }
@@ -206,3 +209,25 @@ impl fmt::Display for DatabaseError {
 }
 
 impl std::error::Error for DatabaseError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bulk_partial_is_never_retryable() {
+        let conflict = || {
+            Error::Database(Box::new(DatabaseError {
+                code: codes::DEADLOCK,
+                sql_state: Some("40001".into()),
+                message: "deadlock".into(),
+            }))
+        };
+        assert!(conflict().is_retryable());
+        let partial = Error::BulkPartial { rows_written: 10, source: Box::new(conflict()) };
+        assert_eq!(partial.as_database_error().map(|d| d.code), Some(codes::DEADLOCK));
+        assert!(!partial.is_retryable());
+        assert!(!is_retryable(&partial), "nor through the source chain");
+        assert!(is_retryable(&conflict()));
+    }
+}

@@ -66,7 +66,8 @@ Around that, the migrator defends its bookkeeping against the migration's own SQ
   than letting the bookkeeping commit it.
 - **Not inside the caller's transaction.** The migrator refuses to run in an open
   transaction (`MigrateError::InTransaction`): its DDL would commit the caller's work, and the
-  caller's rollback would then do nothing.
+  caller's rollback would then do nothing. With autocommit off, any statement opens one:
+  commit or roll back before migrating.
 - **Files pair up.** A `.down.sql` without its `.up.sql` (alone, or next to a simple
   migration) is refused when the folder is read, instead of being silently ignored.
 

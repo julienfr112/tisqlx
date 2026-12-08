@@ -126,6 +126,8 @@ impl BulkInsert {
     {
         Box::pin(async move {
             let mut w = self.start(db).await?;
+            // Before any batch: a failed one may end the transaction on the server.
+            let in_tx = w.conn.in_any_transaction();
             let mut written = async {
                 for row in rows {
                     w.push(row).await?;
@@ -135,7 +137,7 @@ impl BulkInsert {
             .await;
             if let Err(source) = written {
                 let rows_written = w.rows_written();
-                written = Err(if rows_written > 0 && !w.conn.in_transaction() {
+                written = Err(if rows_written > 0 && !in_tx {
                     Error::BulkPartial { rows_written, source: Box::new(source) }
                 } else {
                     source

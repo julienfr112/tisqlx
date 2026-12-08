@@ -39,11 +39,9 @@ it is tested.
 
 ## Test infrastructure
 
-- [ ] **P3: Coverage gaps.**
-  - `tls.rs`: `verify-ca` and a custom `ssl-ca` are untested. Test them with the CA that
-    `auto-tls` generates.
-  - `prepare.rs` is only exercised as a subprocess, so coverage does not see it.
-  - `executor.rs` is low.
+- [ ] **P3: Coverage gaps.** `prepare.rs` runs as a subprocess and the macros at compile time,
+  so `make coverage` does not see them (88% of lines otherwise). `log::debug!` lines count as
+  unrun while logging is off.
 - [ ] **P3: No test for the race between `Pool::close` and a connection being returned.** The
   fix (checking under the idle lock) isn't covered, because the interleaving is hard to force.
 - [ ] **P3: No cluster test for a node restart.** Pool recovery is tested with `KILL`, not with a
@@ -203,18 +201,22 @@ were fixed by inspection only.
 - **`ssl-ca` turns verification on** with `preferred` and `required` (as `verify-ca`, like MySQL
   clients) instead of being ignored: live `tls_config_is_built_per_options`.
 - **The migrator refuses to run inside a transaction** (`MigrateError::InTransaction`): its
-  DDL would commit the caller's work. Autocommit-off sessions still work. Live
+  DDL and bookkeeping would commit the caller's work. With autocommit off, any open
+  transaction counts (a `BEGIN` or not): commit or roll back first. Live
   `refused_inside_a_transaction`.
 - **A `.down.sql` without its `.up.sql`** (alone, or next to a simple migration) is refused:
   unit `resolve_dir_names_and_duplicates`.
 - **`BulkInsert::execute` reports committed rows** on failure (`Error::BulkPartial`, which
-  `as_database_error()` and `is_retryable()` see through): live
+  `as_database_error()` sees through; never retryable, since a rerun would insert the rows
+  twice; inside a transaction, judged before the load, not after the failure): unit
+  `bulk_partial_is_never_retryable`, live
   `a_failed_batch_reports_what_was_written`.
 - **The pool closes connections it drops with `COM_QUIT`** (expired on return, or returned
   to a closed pool), instead of dropping the socket: mock
   `connections_the_pool_drops_are_closed_with_quit`.
-- **Failover on more errors:** a server shutting down (1053, 1077), a garbled handshake, or a
-  TiDB too old (rolling upgrade): mock `failing_servers_fail_over`.
+- **Failover on more errors:** a server shutting down (1053, 1077), a garbled first handshake
+  packet (now an I/O error), or a TiDB too old (rolling upgrade); later protocol errors such
+  as an unsupported auth plugin still fail at once: mock `failing_servers_fail_over`.
 - **`quote_str` works with `NO_BACKSLASH_ESCAPES`:** strings with a backslash or NUL are sent
   as `_utf8mb4 X'…'`. TiDB applies the mode to text queries only. Live
   `quoted_strings_read_back_in_both_backslash_modes`.
@@ -303,6 +305,12 @@ were fixed by inspection only.
 - **`migrate revert --all`,** and the output of a failed revert: `tisqlx-cli/tests/cli.rs`.
 
 **Test infrastructure**
+- **TLS verification is tested against a real CA:** the test TiDB uses a certificate from a
+  test CA made by `scripts/tidb.sh` (IP 127.0.0.1 only): live
+  `certificates_are_verified_against_a_ca` (verify-ca passes any name, verify-identity checks
+  it, unknown CA and unreadable CA files fail).
+- **Public API coverage:** every executor (`&Pool`, `&mut PoolConnection`, `&mut Transaction`)
+  and `describe`, row accessors, column type names, error helpers: live `api::*`.
 - **Every CI job is green:** `audit` since serde_json 1.0.157, `cluster` (nightly), and
   `rawkv` once its tiup components are downloaded up front, with retries
   (`scripts/tidb.sh rawkv-install`): the tiup mirror sometimes serves a `root.json` that

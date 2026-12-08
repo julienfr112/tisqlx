@@ -47,14 +47,38 @@ wait_ready() {
   return 1
 }
 
+# A test CA and a server certificate it signed, valid for the IP 127.0.0.1 only (no host name):
+# the live tests check `verify-ca` (which ignores the name, so `localhost` passes) and
+# `verify-identity` (127.0.0.1 passes, `localhost` fails) against it. Kept across restarts.
+make_certs() {
+  local dir="$1"
+  [ -f "$dir/server.pem" ] && return 0
+  mkdir -p "$dir"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+    -subj /CN=tisqlx-test-ca -addext basicConstraints=critical,CA:TRUE \
+    -addext keyUsage=critical,keyCertSign,cRLSign -keyout "$dir/ca.key" -out "$dir/ca.pem" 2>/dev/null
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=tisqlx-test-server \
+    -keyout "$dir/server.key" -out "$dir/server.csr" 2>/dev/null
+  printf 'subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\n' \
+    >"$dir/server.ext"
+  openssl x509 -req -in "$dir/server.csr" -CA "$dir/ca.pem" -CAkey "$dir/ca.key" -CAcreateserial -days 3650 \
+    -extfile "$dir/server.ext" -out "$dir/server.pem" 2>/dev/null
+  chmod 644 "$dir"/*.key # read by the container's user too
+}
+
 up() {
   mkdir -p "$STATE"
   if curl -sf "http://127.0.0.1:$TIDB_STATUS_PORT/status" >/dev/null; then
     echo "TiDB already running: $(url)"; return 0
   fi
+  make_certs "$STATE/tls"
+  # The certificates' directory as the server sees it.
+  local tls="$STATE/tls"
+  [ "$RUNNER" = docker ] && tls=/tls
   cat >"$STATE/tidb.toml" <<TOML
 [security]
-auto-tls = true
+ssl-cert = "$tls/server.pem"
+ssl-key = "$tls/server.key"
 TOML
   case "$RUNNER" in
     tiup)
@@ -69,7 +93,7 @@ TOML
     docker)
       docker run -d --rm --name "$CONTAINER" \
         -p "127.0.0.1:$TIDB_PORT:4000" -p "127.0.0.1:$TIDB_STATUS_PORT:10080" \
-        -v "$STATE/tidb.toml:/tidb.toml:ro" \
+        -v "$STATE/tidb.toml:/tidb.toml:ro" -v "$STATE/tls:/tls:ro" \
         "pingcap/tidb:$TIDB_VERSION" --store unistore --path /data --config /tidb.toml >/dev/null
       ;;
     *) echo "unknown TIDB_RUNNER=$RUNNER" >&2; exit 1 ;;
