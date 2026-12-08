@@ -44,8 +44,6 @@ it is tested.
   unrun while logging is off.
 - [ ] **P3: No test for the race between `Pool::close` and a connection being returned.** The
   fix (checking under the idle lock) isn't covered, because the interleaving is hard to force.
-- [ ] **P3: No cluster test for a node restart.** Pool recovery is tested with `KILL`, not with a
-  real TiDB restart (`tiup playground scale-in`).
 
 ## Performance
 
@@ -67,11 +65,12 @@ it is tested.
 - [ ] **P2: RawKV over TLS.** `tisqlx-rawkv` refuses `https://` PD URLs, and connects to TiKV
   in plain text. It needs a rustls connector (ring, like `tisqlx-core`) with a CA and an
   optional client certificate, plus a TLS playground to test against.
+- [ ] **P2: RawKV recovery from a TiKV crash can outlast the default deadline.** A new leader
+  is elected after TiKV's randomized election timeout (10–20 s by default); the live test saw
+  10–18 s, against `Config::retry_deadline`'s 20 s default. Raise the default (30 s), or try
+  the region's other peers when the leader's store is unreachable.
 - [ ] **P3: RawKV gaps.** API V2 (keyspace-prefixed keys), reverse scans (they need the region
   *before* a key from PD), `RawBatchScan`, `RawChecksum`.
-  Retries after a dropped TiKV connection and after a leader transfer (`NotLeader`) are
-  implemented but not tested; testing them needs a playground with 3 TiKV and a
-  `pd-ctl operator add transfer-leader`.
   Splitting a batch TiKV refuses as too large is tested against a fake TiKV only: the default
   playground accepts 12 MiB answers, so a live test needs a TiKV config with smaller limits
   (`raft-entry-max-size`, `server.max-grpc-send-msg-len`).
@@ -234,6 +233,13 @@ were fixed by inspection only.
   `a_too_large_single_key_fails`, `grpc::tests::too_large`.
 - **RawKV docs:** a resent `compare_and_swap` may already have been applied (`swapped: false`
   with `previous == Some(new)`): rustdoc on `compare_and_swap` and `RawClient`, docs/how-to.md.
+- **RawKV review fixes:** tonic's own size-limit error (`OutOfRange`) is recognized as "too
+  large" (unit `grpc::tests::too_large`); a PD leader that just failed is asked last, so a
+  hanging one doesn't cost a `connect_timeout` per lookup (unit `the_failed_leader_is_asked_last`);
+  `split_regions` retries an unreachable PD like the other operations **(no test)**.
+- **Pool balancing counts connections being opened:** connections opened at the same time
+  (a burst of `acquire`s, refilling after an outage) no longer all go to the server that had
+  the fewest when they started (was 1/5 instead of 3/3): unit `connections_being_opened_count`.
 
 **Macros and offline data**
 - **Tuple `FromRow` fields count only the columns read:** a `skip` or `flatten` field no longer
@@ -308,6 +314,14 @@ were fixed by inspection only.
 - **`migrate revert --all`,** and the output of a failed revert: `tisqlx-cli/tests/cli.rs`.
 
 **Test infrastructure**
+- **A TiDB node restart:** cluster `pool_moves_off_a_stopped_tidb_node_and_back` kills node 1
+  under a 3/3 pool (`scripts/tidb.sh cluster-stop-db`): only its 3 connections fail, once
+  each; writes continue on node 0 (6/0); after `cluster-start-db`, new connections return
+  (3/3).
+- **RawKV failover, live** (`make db-rawkv3 test-rawkv-failover`: PD + 3 TiKV, nightly CI
+  job `rawkv-failover`): `follows_leader_transfers` moves leaders with PD operators (one
+  immediate retry on `NotLeader`, then the cached leader is used); `survives_a_stopped_store`
+  kills the leader's TiKV and retries until a new leader is elected (10–18 s).
 - **TLS verification is tested against a real CA:** the test TiDB uses a certificate from a
   test CA made by `scripts/tidb.sh` (IP 127.0.0.1 only): live
   `certificates_are_verified_against_a_ca` (verify-ca passes any name, verify-identity checks

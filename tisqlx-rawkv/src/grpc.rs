@@ -83,12 +83,16 @@ pub(crate) fn is_transport_failure(status: &tonic::Status) -> bool {
     }
 }
 
-/// A message over a gRPC size limit (grpc-core's "larger than max", tonic's "message length
-/// too large"). `ResourceExhausted` alone can also be a memory quota, hence the message.
+/// A message over a gRPC size limit: TiKV's (grpc-core) `ResourceExhausted` "larger than
+/// max", or tonic's own `OutOfRange` "message length too large". `ResourceExhausted` alone can
+/// also be a memory quota, hence the message.
 pub(crate) fn is_too_large(status: &tonic::Status) -> bool {
     let msg = status.message().to_ascii_lowercase();
-    status.code() == tonic::Code::ResourceExhausted
-        && (msg.contains("larger than max") || msg.contains("message length too large"))
+    match status.code() {
+        tonic::Code::ResourceExhausted => msg.contains("larger than max"),
+        tonic::Code::OutOfRange => msg.contains("message length too large"),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -115,7 +119,8 @@ mod tests {
     fn too_large() {
         assert!(is_too_large(&Status::resource_exhausted("Sent message larger than max (12583000 vs. 10485760)")));
         assert!(is_too_large(&Status::resource_exhausted("Received message larger than max (5 vs. 4)")));
-        assert!(is_too_large(&Status::resource_exhausted("Error, decoded message length too large")));
+        assert!(is_too_large(&Status::out_of_range("Error, decoded message length too large: found 9 bytes")));
+        assert!(!is_too_large(&Status::resource_exhausted("Error, decoded message length too large")));
         assert!(!is_too_large(&Status::resource_exhausted("memory quota exceeded")));
         assert!(!is_too_large(&Status::unavailable("Sent message larger than max")));
     }

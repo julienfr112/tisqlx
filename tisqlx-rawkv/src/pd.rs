@@ -29,6 +29,8 @@ pub(crate) struct Pd {
     members: Mutex<Vec<String>>,
     channels: Arc<Channels>,
     leader: Mutex<Option<Leader>>,
+    /// The last leader that failed: asked last, since it may hang until `connect_timeout`.
+    failed: Mutex<Option<String>>,
 }
 
 /// True for a PD failure a later attempt may not hit: no leader reachable, or a transport
@@ -69,12 +71,19 @@ impl Pd {
         if endpoints.is_empty() {
             return Err(Error::InvalidArgument("no PD endpoint".into()));
         }
-        let pd = Self { endpoints, members: Mutex::new(Vec::new()), channels, leader: Mutex::new(None) };
+        let pd = Self {
+            endpoints,
+            members: Mutex::new(Vec::new()),
+            channels,
+            leader: Mutex::new(None),
+            failed: Mutex::new(None),
+        };
         pd.leader().await?;
         Ok(pd)
     }
 
-    /// The addresses to ask for the leader: the known members, then the configured endpoints.
+    /// The addresses to ask for the leader: the known members, then the configured endpoints,
+    /// and the leader that just failed last of all.
     fn candidates(&self) -> Vec<String> {
         let mut out = self.members.lock().unwrap_or_else(|e| e.into_inner()).clone();
         // Members are URLs, endpoints usually `host:port`: compare without the scheme.
@@ -83,6 +92,10 @@ impl Pd {
             if !out.iter().any(|m| bare(m) == bare(ep)) {
                 out.push(ep.clone());
             }
+        }
+        if let Some(failed) = self.failed.lock().unwrap_or_else(|e| e.into_inner()).as_deref() {
+            // Stable: the others keep their order.
+            out.sort_by_key(|a| bare(a) == bare(failed));
         }
         out
     }
@@ -132,6 +145,7 @@ impl Pd {
         if leader.as_ref().is_some_and(|l| l.addr == addr) {
             *leader = None;
         }
+        *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(addr.to_owned());
         self.channels.forget(addr);
     }
 
@@ -198,6 +212,20 @@ mod tests {
 
     use super::*;
     use crate::fake::{self, Calls};
+
+    #[test]
+    fn the_failed_leader_is_asked_last() {
+        let pd = Pd {
+            endpoints: vec!["a:1".into(), "d:4".into()],
+            members: Mutex::new(vec!["http://a:1".into(), "http://b:2".into(), "http://c:3".into()]),
+            channels: channels(),
+            leader: Mutex::new(None),
+            failed: Mutex::new(None),
+        };
+        assert_eq!(pd.candidates(), ["http://a:1", "http://b:2", "http://c:3", "d:4"]);
+        pd.forget_leader("http://a:1");
+        assert_eq!(pd.candidates(), ["http://b:2", "http://c:3", "d:4", "http://a:1"]);
+    }
 
     fn channels() -> Arc<Channels> {
         Arc::new(Channels::new(Duration::from_secs(1), Duration::from_secs(2)))

@@ -579,8 +579,9 @@ impl RawClient {
         keys.dedup();
         // TiKV answers a split at an existing boundary with a region error, not a no-op.
         let mut todo = Vec::with_capacity(keys.len());
+        let mut backoff = Backoff::new(self.inner.config.retry_deadline);
         for key in keys {
-            if self.locate(&key).await?.start_key() != key.as_slice() {
+            if self.locate_retrying(&key, &mut backoff).await?.start_key() != key.as_slice() {
                 todo.push(key);
             }
         }
