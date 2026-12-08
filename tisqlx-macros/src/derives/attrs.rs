@@ -97,12 +97,32 @@ pub struct FieldAttrs {
     pub try_from: Option<Path>,
 }
 
+/// Store `value` in `slot`, refusing a second value: silently keeping the last one would hide
+/// a mistake (often a merge leftover).
+fn set_once<T>(slot: &mut Option<T>, value: T, meta: &syn::meta::ParseNestedMeta<'_>, name: &str) -> syn::Result<()> {
+    if slot.is_some() {
+        return Err(meta.error(format!("`{name}` given twice")));
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
+/// Set a flag, refusing a repeated one.
+fn set_flag(flag: &mut bool, meta: &syn::meta::ParseNestedMeta<'_>, name: &str) -> syn::Result<()> {
+    if *flag {
+        return Err(meta.error(format!("`{name}` given twice")));
+    }
+    *flag = true;
+    Ok(())
+}
+
 pub fn container_attrs(attrs: &[Attribute]) -> syn::Result<ContainerAttrs> {
     let mut out = ContainerAttrs::default();
     for attr in attrs.iter().filter(|a| a.path().is_ident("tisqlx")) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("rename_all") {
-                out.rename_all = Some(RenameAll::parse(&meta.value()?.parse()?)?);
+                let rule = RenameAll::parse(&meta.value()?.parse()?)?;
+                set_once(&mut out.rename_all, rule, &meta, "rename_all")?;
             } else {
                 return Err(meta.error("unknown tisqlx container attribute"));
             }
@@ -118,8 +138,8 @@ pub fn variant_rename(attrs: &[Attribute]) -> syn::Result<Option<String>> {
     for attr in attrs.iter().filter(|a| a.path().is_ident("tisqlx")) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("rename") {
-                rename = Some(meta.value()?.parse::<LitStr>()?.value());
-                Ok(())
+                let name = meta.value()?.parse::<LitStr>()?.value();
+                set_once(&mut rename, name, &meta, "rename")
             } else {
                 Err(meta.error("unknown tisqlx variant attribute (expected `rename`)"))
             }
@@ -133,17 +153,19 @@ pub fn field_attrs(attrs: &[Attribute]) -> syn::Result<FieldAttrs> {
     for attr in attrs.iter().filter(|a| a.path().is_ident("tisqlx")) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("rename") {
-                out.rename = Some(meta.value()?.parse::<LitStr>()?.value());
+                let name = meta.value()?.parse::<LitStr>()?.value();
+                set_once(&mut out.rename, name, &meta, "rename")?;
             } else if meta.path.is_ident("default") {
-                out.default = true;
+                set_flag(&mut out.default, &meta, "default")?;
             } else if meta.path.is_ident("flatten") {
-                out.flatten = true;
+                set_flag(&mut out.flatten, &meta, "flatten")?;
             } else if meta.path.is_ident("skip") {
-                out.skip = true;
+                set_flag(&mut out.skip, &meta, "skip")?;
             } else if meta.path.is_ident("json") {
-                out.json = true;
+                set_flag(&mut out.json, &meta, "json")?;
             } else if meta.path.is_ident("try_from") {
-                out.try_from = Some(meta.value()?.parse::<LitStr>()?.parse()?);
+                let ty = meta.value()?.parse::<LitStr>()?.parse()?;
+                set_once(&mut out.try_from, ty, &meta, "try_from")?;
             } else {
                 return Err(meta.error("unknown tisqlx field attribute"));
             }

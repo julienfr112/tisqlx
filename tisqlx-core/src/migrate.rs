@@ -67,6 +67,12 @@ pub enum MigrateError {
 
     #[error("could not acquire the migration lock within {0:?}")]
     LockTimeout(Duration),
+
+    #[error(
+        "migrations can't run inside a transaction (with autocommit off, any statement opens one): \
+         they would commit it; commit or roll back first"
+    )]
+    InTransaction,
 }
 
 impl From<Error> for MigrateError {
@@ -195,6 +201,16 @@ pub fn resolve_dir(dir: impl AsRef<Path>) -> Result<Vec<(Migration, PathBuf)>, M
                 )
                 .into(),
             ));
+        }
+    }
+    // A `.down.sql` reverts its `.up.sql`: alone, or next to a simple migration, it is a typo
+    // or a leftover. Sorted by (version, is_up), each down comes right before its up.
+    for (i, (m, path)) in migrations.iter().enumerate() {
+        let paired = migrations
+            .get(i + 1)
+            .is_some_and(|(next, _)| next.version == m.version && next.migration_type == MigrationType::ReversibleUp);
+        if m.migration_type == MigrationType::ReversibleDown && !paired {
+            return Err(MigrateError::Source(format!("{} has no matching .up.sql migration", path.display()).into()));
         }
     }
     Ok(migrations)
@@ -398,6 +414,12 @@ impl Migrator {
         ) -> futures_core::future::BoxFuture<'c, Result<(), MigrateError>>,
     {
         self.check_mix()?;
+        // The migrations table's `CREATE TABLE`, the migrations' DDL and the bookkeeping's
+        // `COMMIT` would commit the caller's open transaction, and its later rollback do nothing.
+        // With autocommit off, any statement opens one: the caller commits or rolls back first.
+        if conn.in_any_transaction() {
+            return Err(MigrateError::InTransaction);
+        }
         let db: Option<String> = crate::query::query_scalar("SELECT DATABASE()").fetch_one(&mut *conn).await?;
         let db = db.ok_or_else(|| {
             MigrateError::Execute(Error::config("no database selected: put the database name in the URL"))
@@ -688,8 +710,15 @@ mod tests {
         write("1_other.up.sql"); // same version as 0001
         let err = resolve_dir(&dir).unwrap_err();
         assert!(err.to_string().contains("duplicate migration version 1"), "{err}");
-        write("x_bad.sql");
         std::fs::remove_file(dir.join("1_other.up.sql")).unwrap();
+        // A down migration needs its up migration, not a simple one or nothing.
+        write("3_orphan.down.sql");
+        assert!(resolve_dir(&dir).unwrap_err().to_string().contains("3_orphan.down.sql has no matching"));
+        write("3_orphan.sql");
+        assert!(resolve_dir(&dir).unwrap_err().to_string().contains("3_orphan.down.sql has no matching"));
+        std::fs::remove_file(dir.join("3_orphan.sql")).unwrap();
+        std::fs::remove_file(dir.join("3_orphan.down.sql")).unwrap();
+        write("x_bad.sql");
         assert!(resolve_dir(&dir).unwrap_err().to_string().contains("non-numeric"));
         std::fs::remove_dir_all(&dir).unwrap();
     }

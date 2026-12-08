@@ -49,7 +49,7 @@ What tisqlx accepts and what it does, by area. For how to use it, see the
 | query key | default | meaning |
 |---|---|---|
 | `ssl-mode` | `preferred` | `disabled`, `preferred`, `required`, `verify-ca` or `verify-identity` |
-| `ssl-ca` | webpki roots | PEM file of CA certificates for the two `verify-*` modes |
+| `ssl-ca` | webpki roots | PEM file of CA certificates; with `preferred` or `required`, it turns verification on (as `verify-ca`) |
 | `enable-cleartext-plugin` | `false` | allow `mysql_clear_password` over TLS that isn't verified (see [Authentication and TLS](#authentication-and-tls)) |
 | `socket` | | path of a Unix socket to use instead of TCP |
 | `connect-timeout` | `30` | seconds, at least 1 |
@@ -73,6 +73,8 @@ UTF-8. A `+` is a literal plus (`timezone=+08:00`), not a space.
 of failing with "access denied". The default `ssl-mode=preferred` uses TLS whenever the server
 offers it. `preferred` and `required` encrypt without verifying the certificate, `verify-ca`
 verifies its chain, and `verify-identity` also its host name. Use `verify-identity` for TiDB Cloud.
+Giving `ssl-ca` with `preferred` or `required` verifies the chain as `verify-ca` does, as MySQL
+clients do: TLS is then required.
 
 `preferred` and `required` stop passive eavesdropping, not a man in the middle: an
 unverified server can ask for `caching_sha2_password` full authentication and receive the
@@ -309,7 +311,9 @@ tisqlx prepare --check                # fail if the offline query data is stale
 - **`prepare`** runs `cargo check --workspace --all-targets`. Arguments after `--` go to
   `cargo check`: with `-p`/`--package` or `--exclude` only those packages are checked, and
   the other packages' files in `.tisqlx/` are kept. `--manifest-path` selects another
-  workspace.
+  workspace. Queries compiled only with a feature that is off look unused and are removed:
+  pass the features after `--` (`tisqlx prepare -- --all-features`). Line endings in
+  `.tisqlx/` don't count, so a Windows checkout with `core.autocrlf` is not stale.
 
 ## TiDB primitives
 

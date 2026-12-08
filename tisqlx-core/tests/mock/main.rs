@@ -469,6 +469,30 @@ async fn recently_returned_connection_is_not_pinged() {
     mock.finish().await;
 }
 
+#[tokio::test]
+async fn connections_the_pool_drops_are_closed_with_quit() {
+    // Returned past `max_lifetime`, or to a closed pool: the server must see a `COM_QUIT`,
+    // not a vanished socket.
+    async fn until_quit(mut c: Conn) {
+        c.accept().await;
+        c.expect(QUIT, None).await;
+    }
+    let mock = Mock::start(until_quit).await;
+    let pool = PoolOptions::new().max_connections(1).max_lifetime(Some(Duration::from_millis(50)));
+    let pool = pool.connect(&mock.url).await.unwrap();
+    let conn = pool.acquire().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(conn);
+    mock.finish().await;
+
+    let mock = Mock::start(until_quit).await;
+    let pool = PoolOptions::new().max_connections(1).connect(&mock.url).await.unwrap();
+    let conn = pool.acquire().await.unwrap();
+    pool.close().await;
+    drop(conn);
+    mock.finish().await;
+}
+
 // ---- several hosts
 
 /// `host:port` of a mock server URL.
@@ -556,6 +580,28 @@ async fn full_server_fails_over() {
     conn.close().await.unwrap();
     full.finish().await;
     live.finish().await;
+}
+
+#[tokio::test]
+async fn failing_servers_fail_over() {
+    // A server shutting down, a garbled handshake, a TiDB not yet upgraded: the next host may
+    // be fine.
+    let shutting_down =
+        Mock::start(|mut c: Conn| async move { c.err(1053, "Server shutdown in progress").await }).await;
+    let garbled = Mock::start(|mut c: Conn| async move { c.send(&[9, 0]).await }).await;
+    let old = Mock::start(|mut c: Conn| async move {
+        c.handshake_as("8.0.11-TiDB-v5.4.0", "mysql_native_password", DEFAULT_CAPS).await;
+        while c.recv().await.is_some() {}
+    })
+    .await;
+    let live = Mock::start(serve_until_closed).await;
+    let hosts = vec![addr_of(&shutting_down.url), addr_of(&garbled.url), addr_of(&old.url), addr_of(&live.url)];
+    let conn = options(hosts).connect().await.unwrap();
+    assert_eq!(conn.server_addr().unwrap().port(), addr_of(&live.url).1);
+    conn.close().await.unwrap();
+    for mock in [shutting_down, garbled, old, live] {
+        mock.finish().await;
+    }
 }
 
 #[tokio::test]

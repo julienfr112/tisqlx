@@ -136,6 +136,9 @@ impl DateTimeParts {
         let mut d = date.split('-');
         let mut next = || d.next().ok_or_else(bad);
         let (year, month, day) = (next()?.parse(), next()?.parse(), next()?.parse());
+        if d.next().is_some() {
+            return Err(bad().into());
+        }
         let mut p = Self {
             year: year.map_err(|_| bad())?,
             month: month.map_err(|_| bad())?,
@@ -220,7 +223,8 @@ impl TimeParts {
         let mut parts = hms.split(':').map(str::parse::<u64>);
         let mut next = || parts.next().ok_or_else(bad)?.map_err(|_| bad());
         let (h, m, sec) = (next()?, next()?, next()?);
-        if m >= 60 || sec >= 60 || frac.len() > 6 || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        if parts.next().is_some() || m >= 60 || sec >= 60 || frac.len() > 6 || !frac.bytes().all(|b| b.is_ascii_digit())
+        {
             return Err(bad().into());
         }
         let us = if frac.is_empty() { 0 } else { format!("{frac:0<6}").parse::<u64>()? };
@@ -273,6 +277,9 @@ mod tests {
         // Not truncated to year 1 / month 1.
         assert!(DateTimeParts::parse("65537-01-02").is_err());
         assert!(DateTimeParts::parse("2026-257-02").is_err());
+        // Extra fields are not ignored.
+        assert!(DateTimeParts::parse("2026-01-02-03").is_err());
+        assert!(DateTimeParts::parse("2026-01-02 01:02:03:04").is_err());
     }
 
     #[test]
@@ -286,6 +293,7 @@ mod tests {
             assert_eq!(buf[0] as usize, buf.len() - 1, "length prefix");
         }
         assert!(TimeParts::parse("1:60:00").is_err());
+        assert!(TimeParts::parse("1:02:03:04").is_err());
         assert!(TimeParts::parse("1:00:00.1234567").is_err());
         assert!(TimeParts::parse("99999999999999:00:00").is_err());
     }

@@ -176,6 +176,15 @@ async fn tls_config_is_built_per_options() {
     assert!(matches!(strict.connect().await, Err(Error::Tls(_))));
     // ... while the original still connects
     tls.connect().await.unwrap();
+    // A CA file turns verification on in `required` and `preferred` (as `verify-ca`): the
+    // system roots did not sign the test server's certificate.
+    let roots = "/etc/ssl/certs/ca-certificates.crt";
+    if std::path::Path::new(roots).exists() {
+        for mode in [SslMode::Required, SslMode::Preferred] {
+            let with_ca = tls.clone().ssl_mode(mode).ssl_ca(roots);
+            assert!(matches!(with_ca.connect().await, Err(Error::Tls(_))), "{mode:?} with a CA file");
+        }
+    }
 }
 
 #[tokio::test]
@@ -229,4 +238,54 @@ async fn rows_affected_counts_matched_rows() {
     assert_eq!(r.rows_affected(), 2);
     let r = conn.execute_raw("UPDATE t SET v = 1").await.unwrap();
     assert_eq!(r.rows_affected(), 2);
+}
+
+#[tokio::test]
+#[ignore = "needs a TiDB: run with `make test-live`"]
+async fn quoted_strings_read_back_in_both_backslash_modes() {
+    require_db!();
+    let mut conn = TiConnection::connect(&base_url()).await.unwrap();
+    for mode in ["''", "'NO_BACKSLASH_ESCAPES'"] {
+        conn.execute_raw(&format!("SET SESSION sql_mode = {mode}")).await.unwrap();
+        for s in ["plain", "it's", "back\\slash", "nul\0byte", "\\'; DROP TABLE x; --", "é\\"] {
+            // The text protocol, as for the driver's own `SET`s: TiDB ignores the mode in
+            // prepared statements.
+            let sql = format!("SELECT {}", util::quote_str(s));
+            let got: String = raw_sql(&sql).fetch_one(&mut conn).await.unwrap().get(0);
+            assert_eq!(got, s, "sql_mode {mode}");
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a TiDB: run with `make test-live`"]
+async fn certificates_are_verified_against_a_ca() {
+    // The test server's certificate is signed by the CA in `TISQLX_TEST_SSL_CA`, for the IP
+    // 127.0.0.1 only (scripts/tidb.sh).
+    require_db!();
+    let Some(ca) = std::env::var_os("TISQLX_TEST_SSL_CA").map(std::path::PathBuf::from).filter(|p| p.exists()) else {
+        eprintln!("skipped: TISQLX_TEST_SSL_CA is not set");
+        return;
+    };
+    let base: ConnectOptions = base_url().parse().unwrap();
+    let by_ip = base.clone().host("127.0.0.1");
+    let by_name = base.clone().host("localhost");
+    let connects = |o: ConnectOptions| async move { o.connect().await.map(drop) };
+    // verify-ca checks the chain only: any name passes.
+    connects(by_ip.clone().ssl_mode(SslMode::VerifyCa).ssl_ca(&ca)).await.unwrap();
+    connects(by_name.clone().ssl_mode(SslMode::VerifyCa).ssl_ca(&ca)).await.unwrap();
+    // verify-identity also checks the name.
+    connects(by_ip.clone().ssl_mode(SslMode::VerifyIdentity).ssl_ca(&ca)).await.unwrap();
+    let wrong_name = connects(by_name.ssl_mode(SslMode::VerifyIdentity).ssl_ca(&ca)).await;
+    assert!(matches!(&wrong_name, Err(Error::Tls(e)) if e.to_string().contains("not valid for")), "{wrong_name:?}");
+    // Without the CA, the chain does not verify.
+    let unknown_ca = connects(by_ip.clone().ssl_mode(SslMode::VerifyCa)).await;
+    assert!(matches!(unknown_ca, Err(Error::Tls(_))), "{unknown_ca:?}");
+    // A CA file that is not PEM is a TLS configuration error, not a silent fallback.
+    let not_pem = std::env::temp_dir().join("tisqlx_not_a_ca.pem");
+    std::fs::write(&not_pem, "-----BEGIN CERTIFICATE-----\nnot base64!\n-----END CERTIFICATE-----\n").unwrap();
+    let bad = connects(by_ip.clone().ssl_mode(SslMode::VerifyCa).ssl_ca(&not_pem)).await;
+    assert!(matches!(bad, Err(Error::Tls(_))), "{bad:?}");
+    let missing = connects(by_ip.ssl_mode(SslMode::VerifyCa).ssl_ca("/nonexistent/ca.pem")).await;
+    assert!(matches!(&missing, Err(Error::Tls(e)) if e.to_string().contains("reading")), "{missing:?}");
 }

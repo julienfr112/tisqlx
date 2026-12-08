@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use futures_util::stream::{self, StreamExt, TryStreamExt};
 
 use crate::error::{Error, Result};
-use crate::grpc::{Channels, unary};
-use crate::pd::Pd;
+use crate::grpc::{Channels, is_too_large, is_transport_failure, unary};
+use crate::pd::{self, Pd};
 use crate::proto::{errorpb, kvrpcpb, metapb};
 use crate::region::{RegionCache, RegionInfo, clamp_end, walk_done};
 
@@ -31,7 +31,8 @@ pub struct Config {
     /// Timeout of a TCP connection to PD or TiKV (default 3 s).
     pub connect_timeout: Duration,
     /// How long an operation keeps retrying region errors (leader changes, splits, a busy or
-    /// unreachable store) before failing with [`Error::RetriesExhausted`] (default 20 s).
+    /// unreachable store) and an unreachable PD before failing with
+    /// [`Error::RetriesExhausted`] (default 20 s).
     pub retry_deadline: Duration,
 }
 
@@ -104,10 +105,14 @@ pub struct CasResult {
 /// Cheap to clone: clones share the connections and the region cache. Each operation goes to
 /// the leader of the region holding its key, found through PD and cached; region errors
 /// (leader changes, splits, merges, a busy store) refresh the cache and retry, up to
-/// [`Config::retry_deadline`].
+/// [`Config::retry_deadline`]. So do unreachable stores and PD failures (PD's leader is looked
+/// up among every member PD reported, not only the endpoints given). A batch TiKV refuses as
+/// too large is resent in halves, down to single keys.
 ///
 /// Raw writes are not transactional: a batch spread over several regions is several
-/// independent writes, and some may land while others fail.
+/// independent writes, and some may land while others fail. A resent write may already have
+/// been applied by the attempt that timed out: harmless for puts and deletes, but see
+/// [`compare_and_swap`](Self::compare_and_swap).
 ///
 /// **TiKV API version.** This client speaks API V1, the default. A TiKV with
 /// `storage.enable-ttl = true` (V1TTL) also accepts TTLs; that setting is only allowed on a
@@ -138,6 +143,9 @@ enum Attempt<T> {
         wait: Option<Duration>,
         reason: String,
     },
+    /// TiKV refused the request as too large: a batch is split and resent, a single key fails
+    /// with this error.
+    TooLarge(Error),
 }
 
 /// Retry pacing shared by the requests of one operation.
@@ -234,8 +242,6 @@ fn key_error(e: &kvrpcpb::KeyError) -> Error {
     Error::Server(if e.abort.is_empty() { e.retryable.clone() } else { e.abort.clone() })
 }
 
-/// Splits sorted items into requests of at most [`BATCH_KEYS`] items and about
-/// [`BATCH_BYTES`] bytes.
 /// Sorts pairs by key and keeps the last pair given for each key. Requests to one region go
 /// out concurrently and are retried, so two pairs with one key must never be sent apart.
 fn last_per_key(mut items: Vec<(KvPair, u64)>) -> Vec<(KvPair, u64)> {
@@ -245,13 +251,15 @@ fn last_per_key(mut items: Vec<(KvPair, u64)>) -> Vec<(KvPair, u64)> {
     items
 }
 
-fn chunks<T>(items: Vec<T>, size: impl Fn(&T) -> usize) -> Vec<Vec<T>> {
+/// Splits sorted items into requests of at most `max_keys` items and about [`BATCH_BYTES`]
+/// bytes.
+fn chunks<T>(items: Vec<T>, max_keys: usize, size: impl Fn(&T) -> usize) -> Vec<Vec<T>> {
     let mut out = Vec::new();
     let mut cur = Vec::new();
     let mut bytes = 0;
     for item in items {
         let n = size(&item);
-        if !cur.is_empty() && (cur.len() == BATCH_KEYS || bytes + n > BATCH_BYTES) {
+        if !cur.is_empty() && (cur.len() >= max_keys || bytes + n > BATCH_BYTES) {
             out.push(std::mem::take(&mut cur));
             bytes = 0;
         }
@@ -532,8 +540,12 @@ impl RawClient {
     /// Sets `key` to `new` if its current value is `expected` (`None`: the key must not
     /// exist). Only on a client in [atomic mode](Self::with_atomic_for_cas).
     ///
-    /// A CAS that times out and is retried may report `swapped: false` although the first
-    /// attempt swapped: on a timeout, read the key to find out.
+    /// **Not idempotent under retries.** Like every operation, a CAS is resent after a timeout,
+    /// a broken connection or a leader change (see [`RawClient`]), and the first attempt may
+    /// already have been applied. The resent one then finds `new` in place and reports
+    /// `swapped: false` with `previous == Some(new)`: a "mismatch" that is really a success
+    /// (or another writer's identical value). When that matters, make each new value unique,
+    /// e.g. with a version number, and treat `previous == Some(new)` as swapped.
     pub async fn compare_and_swap(
         &self,
         key: impl Into<Vec<u8>>,
@@ -567,8 +579,9 @@ impl RawClient {
         keys.dedup();
         // TiKV answers a split at an existing boundary with a region error, not a no-op.
         let mut todo = Vec::with_capacity(keys.len());
+        let mut backoff = Backoff::new(self.inner.config.retry_deadline);
         for key in keys {
-            if self.locate(&key).await?.start_key() != key.as_slice() {
+            if self.locate_retrying(&key, &mut backoff).await?.start_key() != key.as_slice() {
                 todo.push(key);
             }
         }
@@ -605,6 +618,17 @@ impl RawClient {
         let region = self.inner.pd.get_region(key).await?;
         self.inner.regions.lock().unwrap_or_else(|e| e.into_inner()).insert(region.clone());
         Ok(region)
+    }
+
+    /// [`locate`](Self::locate), retried while PD is unreachable: a PD leader election takes
+    /// seconds, longer than [`Pd`]'s own few attempts.
+    async fn locate_retrying(&self, key: &[u8], backoff: &mut Backoff) -> Result<RegionInfo> {
+        loop {
+            match self.locate(key).await {
+                Err(e) if pd::is_unreachable(&e) => backoff.wait(None, format!("PD: {e}")).await?,
+                r => return r,
+            }
+        }
     }
 
     async fn store_addr(&self, store_id: u64) -> Result<String> {
@@ -648,6 +672,9 @@ impl RawClient {
                 self.invalidate_region(region.id());
                 return Ok(Attempt::Retry { wait: None, reason: format!("store {}: {e}", peer.store_id) });
             }
+            Err(e) if pd::is_unreachable(&e) => {
+                return Ok(Attempt::Retry { wait: None, reason: format!("PD: {e}") });
+            }
             Err(e) => return Err(e),
         };
         req.set_context(kvrpcpb::Context {
@@ -667,10 +694,19 @@ impl RawClient {
                 self.forget_store(peer.store_id);
                 return Ok(Attempt::Retry { wait: None, reason: format!("store {addr}: {status}") });
             }
+            Err(Error::Grpc { status, .. }) if is_too_large(&status) => {
+                return Ok(Attempt::TooLarge(Error::Grpc { addr, status }));
+            }
             Err(e) => return Err(e),
         };
         if let Some(err) = resp.take_region_error() {
-            return self.on_region_error(region, &peer, err).map(|(wait, reason)| Attempt::Retry { wait, reason });
+            if let Some(big) = err.raft_entry_too_large {
+                let id = region.id();
+                let e = Error::Server(format!("raft entry too large ({} bytes) in region {id}", big.entry_size));
+                return Ok(Attempt::TooLarge(e));
+            }
+            let (wait, reason) = self.on_region_error(region, &peer, err);
+            return Ok(Attempt::Retry { wait, reason });
         }
         match resp.server_error() {
             "" => Ok(Attempt::Done(resp)),
@@ -684,11 +720,11 @@ impl RawClient {
         region: &RegionInfo,
         peer: &metapb::Peer,
         e: errorpb::Error,
-    ) -> Result<(Option<Duration>, String)> {
+    ) -> (Option<Duration>, String) {
         let id = region.id();
         let reason = format!("region {id}: {}", e.message);
         if let Some(nl) = e.not_leader {
-            return Ok(match nl.leader.filter(|l| l.id != 0) {
+            return match nl.leader.filter(|l| l.id != 0) {
                 Some(leader) => {
                     let known = self.inner.regions.lock().unwrap_or_else(|e| e.into_inner()).update_leader(id, leader);
                     (known.then_some(Duration::ZERO), reason)
@@ -698,7 +734,7 @@ impl RawClient {
                     self.invalidate_region(id);
                     (None, reason)
                 }
-            });
+            };
         }
         if let Some(enm) = e.epoch_not_match {
             let mut cache = self.inner.regions.lock().unwrap_or_else(|e| e.into_inner());
@@ -709,22 +745,19 @@ impl RawClient {
                 let leader = meta.peers.iter().find(|p| p.store_id == peer.store_id).cloned();
                 cache.insert(RegionInfo { meta, leader });
             }
-            return Ok((fresh.then_some(Duration::ZERO), reason));
+            return (fresh.then_some(Duration::ZERO), reason);
         }
         if let Some(busy) = e.server_is_busy {
             // No hint (0) means "back off as usual", not the immediate retry of a known leader.
             let hint = (busy.backoff_ms > 0).then(|| Duration::from_millis(busy.backoff_ms));
-            return Ok((hint, format!("{reason} (busy: {})", busy.reason)));
+            return (hint, format!("{reason} (busy: {})", busy.reason));
         }
         if e.store_not_match.is_some() {
             self.forget_store(peer.store_id);
         }
-        if let Some(big) = e.raft_entry_too_large {
-            return Err(Error::Server(format!("raft entry too large ({} bytes) in region {id}", big.entry_size)));
-        }
         // Region not found, key not in region, store mismatch, and anything else: ask PD again.
         self.invalidate_region(id);
-        Ok((None, reason))
+        (None, reason)
     }
 
     /// A request routed by `key`, retried on region errors. `build` makes the request for the
@@ -736,16 +769,18 @@ impl RawClient {
     ) -> Result<(RegionInfo, R::Resp)> {
         let mut backoff = Backoff::new(self.inner.config.retry_deadline);
         loop {
-            let region = self.locate(key).await?;
+            let region = self.locate_retrying(key, &mut backoff).await?;
             match self.send_once(&region, build(&region), backoff.retried()).await? {
                 Attempt::Done(resp) => return Ok((region, resp)),
                 Attempt::Retry { wait, reason } => backoff.wait(wait, reason).await?,
+                Attempt::TooLarge(e) => return Err(e),
             }
         }
     }
 
     /// Requests for items sorted by key, grouped by region and chunked; the items of a group
-    /// that hit a region error are grouped again and resent.
+    /// that hit a region error are grouped again and resent. A request TiKV refuses as too
+    /// large halves the keys per request, down to one.
     async fn batch<T, R>(
         &self,
         items: Vec<T>,
@@ -760,6 +795,7 @@ impl RawClient {
         let mut backoff = Backoff::new(self.inner.config.retry_deadline);
         let mut todo = items;
         let mut out = Vec::new();
+        let mut max_keys = BATCH_KEYS;
         while !todo.is_empty() {
             // Group by region (items are sorted, so each region's items are contiguous).
             let mut groups: Vec<(RegionInfo, Vec<T>)> = Vec::new();
@@ -767,14 +803,14 @@ impl RawClient {
                 match groups.last_mut() {
                     Some((region, group)) if region.contains(key_of(&item)) => group.push(item),
                     _ => {
-                        let region = self.locate(key_of(&item)).await?;
+                        let region = self.locate_retrying(key_of(&item), &mut backoff).await?;
                         groups.push((region, vec![item]));
                     }
                 }
             }
-            let requests = groups
-                .into_iter()
-                .flat_map(|(region, group)| chunks(group, &size_of).into_iter().map(move |c| (region.clone(), c)));
+            let requests = groups.into_iter().flat_map(|(region, group)| {
+                chunks(group, max_keys, &size_of).into_iter().map(move |c| (region.clone(), c))
+            });
             let retried = backoff.retried();
             let results: Vec<(Vec<T>, Attempt<R::Resp>)> = stream::iter(requests)
                 .map(|(region, chunk)| {
@@ -798,6 +834,12 @@ impl RawClient {
                         };
                         last = reason;
                     }
+                    Attempt::TooLarge(e) if chunk.len() > 1 => {
+                        max_keys = max_keys.min(chunk.len() / 2);
+                        last = format!("{e}; resending in requests of at most {max_keys} keys");
+                        todo.extend(chunk);
+                    }
+                    Attempt::TooLarge(e) => return Err(e),
                 }
             }
             if !todo.is_empty() {
@@ -809,14 +851,15 @@ impl RawClient {
     }
 }
 
-/// The request never reached a working TiKV: refused connection, timeout, broken stream.
-fn is_transport_failure(status: &tonic::Status) -> bool {
-    matches!(status.code(), tonic::Code::Unavailable | tonic::Code::DeadlineExceeded | tonic::Code::Cancelled)
-}
-
 #[cfg(test)]
+#[allow(clippy::result_large_err)] // fake servers answer with a `tonic::Status`, as real ones do
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use prost::Message;
+
     use super::*;
+    use crate::fake;
 
     #[test]
     fn batch_put_keeps_the_last_value_of_a_key() {
@@ -836,13 +879,14 @@ mod tests {
     #[test]
     fn chunks_respect_count_and_bytes() {
         let items: Vec<usize> = (0..5000).collect();
-        let c = chunks(items, |_| 1);
+        let c = chunks(items, BATCH_KEYS, |_| 1);
         assert_eq!(c.iter().map(Vec::len).collect::<Vec<_>>(), [2048, 2048, 904]);
-        let big = chunks(vec![BATCH_BYTES / 2 + 1; 3], |n| *n);
+        let big = chunks(vec![BATCH_BYTES / 2 + 1; 3], BATCH_KEYS, |n| *n);
         assert_eq!(big.len(), 3, "two items over the byte budget never share a request");
-        let huge = chunks(vec![BATCH_BYTES * 2], |n| *n);
+        let huge = chunks(vec![BATCH_BYTES * 2], BATCH_KEYS, |n| *n);
         assert_eq!(huge.len(), 1, "an item bigger than the budget still goes, alone");
-        assert!(chunks(Vec::<usize>::new(), |n| *n).is_empty());
+        assert!(chunks(Vec::<usize>::new(), BATCH_KEYS, |n| *n).is_empty());
+        assert_eq!(chunks((0..5).collect(), 2, |_| 1), [vec![0, 1], vec![2, 3], vec![4]], "a lowered key cap");
     }
 
     #[test]
@@ -865,5 +909,107 @@ mod tests {
             }
         };
         assert!(matches!(err, Error::RetriesExhausted { .. }), "{err}");
+    }
+
+    type Answer = std::result::Result<Vec<u8>, tonic::Status>;
+
+    /// A client of a fake PD + TiKV at one address. PD's members and store 1 are answered
+    /// here; `rest` answers `GetRegion` and the TiKV methods, and may fail `GetStore`.
+    async fn fake_cluster(rest: impl Fn(&str, &[u8]) -> Answer + Send + Sync + 'static) -> RawClient {
+        let addr = Arc::new(Mutex::new(String::new()));
+        let a = addr.clone();
+        let served = fake::serve(Arc::new(move |path: &str, body: &[u8]| {
+            let a = a.lock().unwrap().clone();
+            match path {
+                "/pdpb.PD/GetMembers" => Ok(fake::members(&a, &[])),
+                "/pdpb.PD/GetStore" => rest(path, body).map(|_| fake::store(&a)),
+                _ => rest(path, body),
+            }
+        }))
+        .await;
+        *addr.lock().unwrap() = served.clone();
+        RawClient::connect([served]).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_pd_outage_is_retried_within_the_deadline() {
+        // More failures in a row than PD's own attempts, as during a PD leader election.
+        let (regions, stores) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let kv = fake_cluster(move |path, _| {
+            let failures = match path {
+                "/pdpb.PD/GetRegion" => &regions,
+                "/pdpb.PD/GetStore" => &stores,
+                _ => return Ok(kvrpcpb::RawGetResponse { value: b"v".to_vec(), ..Default::default() }.encode_to_vec()),
+            };
+            if failures.fetch_add(1, Ordering::SeqCst) < 6 {
+                return Err(tonic::Status::unavailable("not leader"));
+            }
+            Ok(fake::whole_region()) // for GetStore, replaced by fake_cluster
+        })
+        .await;
+        assert_eq!(kv.get("k").await.unwrap(), Some(b"v".to_vec()));
+    }
+
+    /// A fake TiKV refusing batch gets of more than `max` keys with `refusal`; returns what
+    /// `batch_get` of `keys` gave and the request sizes it saw.
+    async fn batch_get_refused_over(
+        max: usize,
+        refusal: fn() -> Answer,
+        keys: &[&str],
+    ) -> (Result<Vec<KvPair>>, Vec<usize>) {
+        let sizes = Arc::new(Mutex::new(Vec::new()));
+        let s = sizes.clone();
+        let kv = fake_cluster(move |path, body| {
+            if path != "/tikvpb.Tikv/RawBatchGet" {
+                return Ok(fake::whole_region());
+            }
+            let req = kvrpcpb::RawBatchGetRequest::decode(body).unwrap();
+            s.lock().unwrap().push(req.keys.len());
+            if req.keys.len() > max {
+                return refusal();
+            }
+            let pairs = req.keys.into_iter().map(|key| kvrpcpb::KvPair { error: None, key, value: b"v".to_vec() });
+            Ok(kvrpcpb::RawBatchGetResponse { pairs: pairs.collect(), ..Default::default() }.encode_to_vec())
+        })
+        .await;
+        let got = kv.batch_get(keys.iter().copied()).await;
+        let sizes = sizes.lock().unwrap().clone();
+        (got, sizes)
+    }
+
+    fn raft_entry_too_large() -> Answer {
+        let big = errorpb::RaftEntryTooLarge { region_id: 1, entry_size: 9 << 20 };
+        let err = errorpb::Error { raft_entry_too_large: Some(big), ..Default::default() };
+        Ok(kvrpcpb::RawBatchGetResponse { region_error: Some(err), ..Default::default() }.encode_to_vec())
+    }
+
+    fn message_too_large() -> Answer {
+        Err(tonic::Status::resource_exhausted("Sent message larger than max (12583000 vs. 10485760)"))
+    }
+
+    #[tokio::test]
+    async fn too_large_batches_are_halved() {
+        let keys = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        for refusal in [raft_entry_too_large as fn() -> Answer, message_too_large] {
+            let (got, sizes) = batch_get_refused_over(2, refusal, &keys).await;
+            let got: Vec<Vec<u8>> = got.unwrap().into_iter().map(|p| p.key).collect();
+            assert_eq!(got, keys.map(|k| k.as_bytes().to_vec()));
+            assert_eq!(sizes[0], 8);
+            assert!(sizes.contains(&4), "halved: {sizes:?}");
+            assert_eq!(
+                sizes.iter().filter(|&&n| n <= 2).sum::<usize>(),
+                8,
+                "every key sent once in an accepted request"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_too_large_single_key_fails() {
+        let (got, sizes) = batch_get_refused_over(0, raft_entry_too_large, &["a", "b"]).await;
+        assert!(matches!(got, Err(Error::Server(ref m)) if m.contains("raft entry too large")), "{got:?}");
+        assert_eq!(sizes[0], 2);
+        let (got, _) = batch_get_refused_over(0, message_too_large, &["a"]).await;
+        assert!(matches!(got, Err(Error::Grpc { ref status, .. }) if is_too_large(status)), "{got:?}");
     }
 }

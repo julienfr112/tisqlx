@@ -178,8 +178,10 @@ BulkInsert::new("users", &["name", "email"]).execute(&pool, rows).await?;
 - **On a duplicate key:** an error by default; `.ignore()` skips the row, `.replace()`
   replaces it, and `.on_duplicate_key_update(&["email"])` updates those columns.
 - **Failures outside a transaction:** each batch commits on its own. When one fails, the
-  writer stops, and its `rows_written()` says how many rows the earlier batches committed
-  (`execute` returns only the error).
+  writer stops, and its `rows_written()` says how many rows the earlier batches committed.
+  `execute` returns `Error::BulkPartial { rows_written, source }` then (`as_database_error()`
+  still gives the server's error). It is never retryable: running the load again would
+  insert the committed rows twice.
   A `push` cancelled while its batch is being sent stops it too: `finish()` then returns an
   error.
 - **Inside a transaction** (`execute(&mut tx, …)`): the load is all or nothing, but it must then
@@ -267,7 +269,9 @@ async fn lists_posts(pool: tisqlx::Pool) {
   embedded at compile time, so editing one rebuilds the tests that use it.
 - **The database:** each test gets its own (`_tisqlx_test_<name>_<hash>`) on the server named
   by `DATABASE_URL`. It is recreated at the start of each run and dropped when the test
-  returns. If the test panics, it is left in place so you can inspect it.
+  returns. If the test panics, it is left in place so you can inspect it. Two runs of the same
+  test against one server (two CI jobs, say) take turns: each holds a server lock named after
+  the database while it runs.
 - **`DATABASE_URL` at run time** comes from the environment only: the test binary does not
   read `.env`, unlike the macros at compile time.
 
@@ -294,13 +298,15 @@ List them in the URL (`tidb://user@tidb-0:4000,tidb-1:4000,tidb-2/db`; hosts wit
 use 4000) or with `ConnectOptions::hosts`.
 
 - **Balancing:** a `Pool` opens each new connection on the server with the fewest of its
-  connections.
+  connections, counting those being opened (connections opened at once spread too).
 - **Failover:** a server that fails to connect is tried last for a while (1 s, doubling up to
   30 s), so it is only used when every other server fails too.
 - **Timeouts:** each attempt gets its share of `connect-timeout`, so an unresponsive server
   can't use it all up.
-- **No failover on other errors:** only network errors and a server at its connection limit
-  (error 1040) move on to the next server; a wrong password fails at once.
+- **No failover on other errors:** only what is wrong with one server moves on to the next: a
+  network error, a server at its connection limit (error 1040) or shutting down (1053, 1077),
+  a garbled first handshake packet, or a TiDB too old for tisqlx (during a rolling upgrade). A wrong
+  password fails at once.
 - **Single connections:** `TiConnection::connect` tries the servers in order.
 - **Unix socket:** with `socket`, the host list is not used.
 - **One DNS name with several addresses** (e.g. a Kubernetes headless service): add
@@ -392,13 +398,19 @@ atomic.compare_and_swap("app/counter", Some(b"1".to_vec()), "2").await?;
 - **Routing:** each request goes to the leader of the region that holds its key. Regions and
   stores come from PD and are cached. `NotLeader`, `EpochNotMatch` (splits and merges),
   `RegionNotFound`, `ServerIsBusy` and unreachable stores refresh the cache and retry, for up
-  to `Config::retry_deadline` (20 s). Batches are grouped by region and sent concurrently, at
-  most 2048 keys or 2 MiB per request. Scans and range deletes walk the regions in order.
+  to `Config::retry_deadline` (20 s); so does an unreachable PD, whose leader is looked up
+  among all the members PD reported, not only the endpoints given. Batches are grouped by
+  region and sent concurrently, at most 2048 keys or 2 MiB per request; a request TiKV refuses
+  as too large is split in halves, down to one key. Scans and range deletes walk the regions
+  in order.
 - **Not transactional:** a batch over several regions is several writes, and some can land
   while others fail.
 - **CAS:** TiKV keeps a compare-and-swap atomic only against writes that are also marked "for
   CAS". Every client that writes those keys must use `with_atomic_for_cas()`, which marks all
-  its puts and deletes. `delete_range` isn't available in that mode.
+  its puts and deletes. `delete_range` isn't available in that mode. A CAS the client resent
+  (after a timeout or a leader change) may have been applied by the first attempt: then it
+  reports `swapped: false` with `previous` equal to the new value. Read the key, or make the
+  new value unique, when that matters.
 - **TTL** needs `storage.enable-ttl = true` (API V1TTL), which kvproto documents as RawKV only:
   not for a cluster that also runs TiDB. A plain V1 TiKV rejects TTL requests.
 - **Next to TiDB** (API V1, the default): raw keys share the key space with TiDB's data, whose

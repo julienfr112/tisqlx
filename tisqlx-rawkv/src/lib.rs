@@ -26,6 +26,8 @@
 
 mod client;
 pub mod error;
+#[cfg(test)]
+mod fake;
 mod grpc;
 mod pd;
 mod proto;

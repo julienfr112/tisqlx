@@ -314,7 +314,8 @@ impl PoolInner {
             // `connect_timeout` bounds the whole open, name resolution included.
             let o = &self.connect_options;
             tokio::time::timeout(o.connect_timeout, async {
-                let plan = self.balancer.plan(self.targets().await);
+                // `_opening` counts this connection on the first server until it is open.
+                let (plan, _opening) = self.balancer.plan(self.targets().await);
                 let (raw, i) = TiConnection::connect_any(o, &plan, |i, ok| self.balancer.report(&plan[i], ok)).await?;
                 Ok::<_, Error>((raw, Some(self.balancer.slot(&plan[i]))))
             })
@@ -330,13 +331,30 @@ impl PoolInner {
     }
 
     fn release(self: &Arc<Self>, live: Live) {
-        if live.raw.is_broken() || self.is_expired(&live) {
+        if live.raw.is_broken() {
             return;
         }
-        // Checked under the lock: `Pool::close` drains the queue under it after setting `closed`.
-        let mut idle = self.idle.lock().unwrap();
-        if !self.closed.load(Ordering::Acquire) {
-            idle.push_back(Idle { live, since: Instant::now() });
+        if !self.is_expired(&live) {
+            // Checked under the lock: `Pool::close` drains the queue under it after setting `closed`.
+            let mut idle = self.idle.lock().unwrap();
+            if !self.closed.load(Ordering::Acquire) {
+                idle.push_back(Idle { live, since: Instant::now() });
+                return;
+            }
+        }
+        self.retire(live);
+    }
+
+    /// Close a healthy connection the pool no longer wants (`COM_QUIT`, then the TLS close
+    /// notification), in the background: the server then ends the session at once instead of
+    /// logging an aborted client. Its slot is freed right away. Without a runtime it is dropped.
+    fn retire(&self, live: Live) {
+        let Live { raw, .. } = live;
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let timeout = self.io_timeout();
+            handle.spawn(async move {
+                let _ = tokio::time::timeout(timeout, raw.close()).await;
+            });
         }
     }
 }
@@ -413,12 +431,8 @@ impl Pool {
             let ping = inner.options.test_before_acquire && idle.since.elapsed() >= inner.options.ping_after_idle;
             let mut live = idle.live;
             if expired {
-                // Free the slot now: this acquirer may open a replacement right away.
-                let Live { raw, .. } = live;
-                let timeout = inner.io_timeout();
-                tokio::spawn(async move {
-                    let _ = tokio::time::timeout(timeout, raw.close()).await;
-                });
+                // Frees the slot now: this acquirer may open a replacement right away.
+                inner.retire(live);
                 continue;
             }
             if ping {

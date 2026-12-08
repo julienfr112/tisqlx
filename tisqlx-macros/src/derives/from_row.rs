@@ -104,9 +104,11 @@ pub fn expand_derive_from_row(input: &DeriveInput) -> syn::Result<TokenStream> {
                 };
                 if attrs.default {
                     quote!(match #get {
-                        Ok(v) => v,
-                        Err(::tisqlx::Error::ColumnNotFound(_)) => ::std::default::Default::default(),
-                        Err(e) => return Err(e),
+                        ::std::result::Result::Ok(v) => v,
+                        ::std::result::Result::Err(::tisqlx::Error::ColumnNotFound(_)) => {
+                            ::std::default::Default::default()
+                        }
+                        ::std::result::Result::Err(e) => return ::std::result::Result::Err(e),
                     })
                 } else {
                     quote!(#get?)

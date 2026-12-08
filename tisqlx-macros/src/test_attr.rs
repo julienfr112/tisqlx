@@ -61,7 +61,7 @@ pub fn expand(args: TokenStream, item: ItemFn) -> syn::Result<TokenStream> {
         quote!(__inner(__pool))
     } else {
         quote!({
-            drop(__pool);
+            ::std::mem::drop(__pool);
             __inner()
         })
     };

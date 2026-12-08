@@ -261,3 +261,32 @@ async fn failed_migration_does_not_leave_its_transaction_open() {
     let n: i64 = query_scalar("SELECT COUNT(*) FROM t").fetch_one(&mut conn).await.unwrap();
     assert_eq!(n, 0, "the half-done migration was rolled back, not committed by `repair`");
 }
+
+#[tokio::test]
+#[ignore = "needs a TiDB: run with `make test-live`"]
+async fn refused_inside_a_transaction() {
+    // The migrations' DDL would commit the caller's transaction, and its rollback do nothing.
+    require_db!();
+    let opts = fresh_db("migtx").await;
+    let mut conn = opts.connect().await.unwrap();
+    conn.execute_raw("CREATE TABLE t (id INT PRIMARY KEY)").await.unwrap();
+    let m = Migrator::new(dir("migtx", &[("1_u.sql", "CREATE TABLE u (id INT PRIMARY KEY);")])).unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    query("INSERT INTO t VALUES (1)").execute(&mut *tx).await.unwrap();
+    assert!(matches!(m.run_on(&mut tx).await, Err(MigrateError::InTransaction)));
+    tx.rollback().await.unwrap();
+    conn.execute_raw("BEGIN").await.unwrap();
+    assert!(matches!(m.run_on(&mut conn).await, Err(MigrateError::InTransaction)));
+    conn.execute_raw("ROLLBACK").await.unwrap();
+    // With autocommit off, a statement opens a transaction implicitly: refused while it is
+    // open, whether it wrote or not (`BEGIN` or not), allowed once committed.
+    conn.execute_raw("SET autocommit = 0").await.unwrap();
+    query("INSERT INTO t VALUES (2)").execute(&mut conn).await.unwrap();
+    assert!(matches!(m.run_on(&mut conn).await, Err(MigrateError::InTransaction)));
+    conn.execute_raw("ROLLBACK; BEGIN; INSERT INTO t VALUES (3)").await.unwrap();
+    assert!(matches!(m.run_on(&mut conn).await, Err(MigrateError::InTransaction)));
+    conn.execute_raw("ROLLBACK").await.unwrap();
+    m.run_on(&mut conn).await.unwrap();
+    let n: i64 = query_scalar("SELECT COUNT(*) FROM t").fetch_one(&mut conn).await.unwrap();
+    assert_eq!(n, 0, "the rolled-back insert was not committed by the migrator");
+}

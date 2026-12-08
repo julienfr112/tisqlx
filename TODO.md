@@ -4,13 +4,6 @@ Known open items. Priority: **P1** is a real bug or a hole in a guarantee, **P2*
 doing soon, **P3** is nice to have. The [Done](#done) section lists what was completed and where
 it is tested.
 
-## Housekeeping
-
-- [ ] **P2: Confirm the `audit`, `cluster` and `rawkv` CI jobs are green.** The other jobs
-  are; `audit` and `cluster` failed and were changed, `rawkv` is new
-  ([TESTING.md § CI](TESTING.md#ci)). Trigger the `cluster` job by hand ("Run workflow"): it
-  otherwise runs only nightly.
-
 ## Correctness
 
 - [ ] **P3: A cancelled run on a borrowed connection keeps the migration lock until reused.**
@@ -46,24 +39,20 @@ it is tested.
 
 ## Test infrastructure
 
-- [ ] **P3: Coverage gaps.**
-  - `tls.rs`: `verify-ca` and a custom `ssl-ca` are untested. Test them with the CA that
-    `auto-tls` generates.
-  - `prepare.rs` is only exercised as a subprocess, so coverage does not see it.
-  - `executor.rs` is low.
+- [ ] **P3: Coverage gaps.** `prepare.rs` runs as a subprocess and the macros at compile time,
+  so `make coverage` does not see them (88% of lines otherwise). `log::debug!` lines count as
+  unrun while logging is off.
+- [ ] **P3: RawKV `ttl` live test failed once** on a just-started RawKV cluster: the 1 s TTL
+  read back as neither 1 nor 0 (`tests/live.rs:162`). It passed on reruns and the TTL code is
+  unchanged; print the value and check TiKV's TTL rounding right after startup.
 - [ ] **P3: No test for the race between `Pool::close` and a connection being returned.** The
   fix (checking under the idle lock) isn't covered, because the interleaving is hard to force.
-- [ ] **P3: No cluster test for a node restart.** Pool recovery is tested with `KILL`, not with a
-  real TiDB restart (`tiup playground scale-in`).
 
 ## Performance
 
 - [ ] **P3: Allocations on every packet.** `recv_packet` allocates and zero-fills a fresh `Vec`
   per packet.
   *Fix:* reuse a buffer for control packets.
-- [ ] **P3: Column definitions on cache hits.** They are fully decoded on every execute of a
-  cached statement, only to be compared.
-  *Fix:* compare the raw bytes.
 - [ ] **P3:** each row allocates a second `Vec` of value ranges; use compact offsets.
 - [ ] **P3:** `send_execute` copies the bind payload once more. This only matters for large binds.
 - [ ] **P3:** statement-cache eviction is O(capacity). Use an LRU list.
@@ -79,11 +68,15 @@ it is tested.
 - [ ] **P2: RawKV over TLS.** `tisqlx-rawkv` refuses `https://` PD URLs, and connects to TiKV
   in plain text. It needs a rustls connector (ring, like `tisqlx-core`) with a CA and an
   optional client certificate, plus a TLS playground to test against.
+- [ ] **P2: RawKV recovery from a TiKV crash can outlast the default deadline.** A new leader
+  is elected after TiKV's randomized election timeout (10–20 s by default); the live test saw
+  10–18 s, against `Config::retry_deadline`'s 20 s default. Raise the default (30 s), or try
+  the region's other peers when the leader's store is unreachable.
 - [ ] **P3: RawKV gaps.** API V2 (keyspace-prefixed keys), reverse scans (they need the region
   *before* a key from PD), `RawBatchScan`, `RawChecksum`.
-  Retries after a dropped TiKV connection and after a leader transfer (`NotLeader`) are
-  implemented but not tested; testing them needs a playground with 3 TiKV and a
-  `pd-ctl operator add transfer-leader`.
+  Splitting a batch TiKV refuses as too large is tested against a fake TiKV only: the default
+  playground accepts 12 MiB answers, so a live test needs a TiKV config with smaller limits
+  (`raft-entry-max-size`, `server.max-grpc-send-msg-len`).
 
 ## Ideas (TiDB-specific)
 
@@ -181,7 +174,6 @@ were fixed by inspection only.
 - **(no reliable test)** An expired connection's pool slot is no longer over-counted. The live
   pool tests check `size()` after a `max_lifetime` replacement, but the old transient
   over-count would not reliably fail them.
-
 - **A `time_zone` session variable is followed.** `session_var("time_zone", …)` (or
   `?time_zone=` in the URL) is set after `timezone`, so the client now re-reads the zone instead
   of assuming UTC and shifting every instant: live `time_zone_session_variable_is_followed`.
@@ -202,6 +194,55 @@ were fixed by inspection only.
   and `Duration`. `DateTime<Local>` has no sound equivalent in `time` and is gone. Covered by
   the live `types::*`, `timezone::*` and `bulk::*` tests, the cluster stale-read test, and unit
   `stale_read_at_is_a_quoted_wall_time`.
+- **Server packets are limited to 1 GiB** (TiDB's largest `max_allowed_packet`): a hostile
+  server could otherwise make the client allocate without bound. Unit
+  `packets_over_the_limit_are_refused`.
+- **`ssl-ca` turns verification on** with `preferred` and `required` (as `verify-ca`, like MySQL
+  clients) instead of being ignored: live `tls_config_is_built_per_options`.
+- **The migrator refuses to run inside a transaction** (`MigrateError::InTransaction`): its
+  DDL and bookkeeping would commit the caller's work. With autocommit off, any open
+  transaction counts (a `BEGIN` or not): commit or roll back first. Live
+  `refused_inside_a_transaction`.
+- **A `.down.sql` without its `.up.sql`** (alone, or next to a simple migration) is refused:
+  unit `resolve_dir_names_and_duplicates`.
+- **`BulkInsert::execute` reports committed rows** on failure (`Error::BulkPartial`, which
+  `as_database_error()` sees through; never retryable, since a rerun would insert the rows
+  twice; inside a transaction, judged before the load, not after the failure): unit
+  `bulk_partial_is_never_retryable`, live
+  `a_failed_batch_reports_what_was_written`.
+- **The pool closes connections it drops with `COM_QUIT`** (expired on return, or returned
+  to a closed pool), instead of dropping the socket: mock
+  `connections_the_pool_drops_are_closed_with_quit`.
+- **Failover on more errors:** a server shutting down (1053, 1077), a garbled first handshake
+  packet (now an I/O error), or a TiDB too old (rolling upgrade); later protocol errors such
+  as an unsupported auth plugin still fail at once: mock `failing_servers_fail_over`.
+- **`quote_str` works with `NO_BACKSLASH_ESCAPES`:** strings with a backslash or NUL are sent
+  as `_utf8mb4 X'…'`. TiDB applies the mode to text queries only. Live
+  `quoted_strings_read_back_in_both_backslash_modes`.
+- **Date and time text with extra fields** (`1:02:03:04`, `2026-01-02-03`) is an error instead
+  of being truncated: unit `parse_datetime_text`, `time_round_trip`.
+- **RawKV region cache keeps the newer region:** a lagging PD answer or `EpochNotMatch` hint
+  no longer replaces a region split or merged since (epoch `version`, and `conf_ver` within
+  one region): unit `insert_refuses_an_older_epoch`.
+- **RawKV retries an unreachable PD** (region and store lookups) within
+  `Config::retry_deadline` instead of failing on the first PD hiccup, and finds a new PD leader
+  among the members `GetMembers` reported, not only the configured endpoints: unit (fake PD)
+  `a_pd_outage_is_retried_within_the_deadline`, `a_new_leader_is_found_among_members_not_configured`.
+- **RawKV retries PD calls only on transport errors:** another gRPC code (a cluster-ID
+  mismatch) returns at once and keeps the leader: unit `an_answer_is_not_retried_as_a_leader_failure`,
+  `grpc::tests::transport_failures`.
+- **RawKV batches TiKV refuses as too large** (`RaftEntryTooLarge`, gRPC message size) are
+  resent in halves down to single keys: unit (fake TiKV) `too_large_batches_are_halved`,
+  `a_too_large_single_key_fails`, `grpc::tests::too_large`.
+- **RawKV docs:** a resent `compare_and_swap` may already have been applied (`swapped: false`
+  with `previous == Some(new)`): rustdoc on `compare_and_swap` and `RawClient`, docs/how-to.md.
+- **RawKV review fixes:** tonic's own size-limit error (`OutOfRange`) is recognized as "too
+  large" (unit `grpc::tests::too_large`); a PD leader that just failed is asked last, so a
+  hanging one doesn't cost a `connect_timeout` per lookup (unit `the_failed_leader_is_asked_last`);
+  `split_regions` retries an unreachable PD like the other operations **(no test)**.
+- **Pool balancing counts connections being opened:** connections opened at the same time
+  (a burst of `acquire`s, refilling after an outage) no longer all go to the server that had
+  the fewest when they started (was 1/5 instead of 3/3): unit `connections_being_opened_count`.
 
 **Macros and offline data**
 - **Tuple `FromRow` fields count only the columns read:** a `skip` or `flatten` field no longer
@@ -233,6 +274,16 @@ were fixed by inspection only.
 - **(no test)** `describe` times out after 30 s; `query_file!` normalises CRLF, so its offline
   data matches on every OS; the offline lookup stops at the workspace root (the directory with
   `Cargo.lock`).
+- **Concurrent runs of a `#[tisqlx::test]`** against one server take turns (a `GET_LOCK` per
+  test database) instead of dropping each other's database: live (`tisqlx/tests/test_attr.rs`)
+  `concurrent_runs_of_a_test_do_not_collide`.
+- **A repeated derive attribute is an error** (`rename`, `rename_all`, `default`, `skip`,
+  `flatten`, `json`, `try_from`), not "the last one wins": UI `repeated_attrs`.
+- **Expansions are fully path-qualified** (`Ok`, `Err`, `drop` were not): `tisqlx/tests/hygiene.rs`
+  compiles every macro with the prelude names shadowed.
+- **`prepare` ignores line endings** in `.tisqlx/` (a Windows checkout is not stale): unit
+  `line_endings_do_not_make_data_stale`. When it removes stale queries without feature flags,
+  it says that queries behind a disabled feature count as unused **(no test)**.
 
 **Session time zones** (`tisqlx-core/src/tz.rs`)
 - Zone data comes from jiff with the system tzdata (bundled only on Windows). Around DST
@@ -240,6 +291,12 @@ were fixed by inspection only.
   times clamped to the transition).
 - Tests: unit `tz::tests`; live `timezone::*` (round trips in Europe/Paris, and DST parity with
   `UNIX_TIMESTAMP` in Paris and New York).
+
+**Performance**
+- **Cached statements compare result metadata by its bytes** instead of decoding several
+  strings per column on every execute, and keep the result's metadata (which TiDB may encode
+  differently from the PREPARE answer): about 30% less client CPU per query with 8 columns
+  (18.6 → 13 µs, TLS off, single connection). Live `cached_statements_share_their_column_metadata`.
 
 **Features** (described in [docs/](docs/README.md))
 - **`BulkInsert`:** unit tests for statement building and the time-zone offsets of appended
@@ -260,6 +317,24 @@ were fixed by inspection only.
 - **`migrate revert --all`,** and the output of a failed revert: `tisqlx-cli/tests/cli.rs`.
 
 **Test infrastructure**
+- **A TiDB node restart:** cluster `pool_moves_off_a_stopped_tidb_node_and_back` kills node 1
+  under a 3/3 pool (`scripts/tidb.sh cluster-stop-db`): only its 3 connections fail, once
+  each; writes continue on node 0 (6/0); after `cluster-start-db`, new connections return
+  (3/3).
+- **RawKV failover, live** (`make db-rawkv3 test-rawkv-failover`: PD + 3 TiKV, nightly CI
+  job `rawkv-failover`): `follows_leader_transfers` moves leaders with PD operators (one
+  immediate retry on `NotLeader`, then the cached leader is used); `survives_a_stopped_store`
+  kills the leader's TiKV and retries until a new leader is elected (10–18 s).
+- **TLS verification is tested against a real CA:** the test TiDB uses a certificate from a
+  test CA made by `scripts/tidb.sh` (IP 127.0.0.1 only): live
+  `certificates_are_verified_against_a_ca` (verify-ca passes any name, verify-identity checks
+  it, unknown CA and unreadable CA files fail).
+- **Public API coverage:** every executor (`&Pool`, `&mut PoolConnection`, `&mut Transaction`)
+  and `describe`, row accessors, column type names, error helpers: live `api::*`.
+- **Every CI job is green:** `audit` since serde_json 1.0.157, `cluster` (nightly), and
+  `rawkv` once its tiup components are downloaded up front, with retries
+  (`scripts/tidb.sh rawkv-install`): the tiup mirror sometimes serves a `root.json` that
+  fails its signature check.
 - **Cluster tier** (`make db-cluster test-cluster`, see [TESTING.md](TESTING.md)): TiFlash
   reads, DDL on one node with a cached statement on the other, stale reads returning old data,
   and pessimistic lock-wait timeouts. The `resource-group` option and pool recovery after

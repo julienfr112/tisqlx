@@ -60,7 +60,7 @@ fn client_config(options: &ConnectOptions) -> Result<Arc<rustls::ClientConfig>> 
         None => roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
     }
 
-    let config = match options.ssl_mode {
+    let config = match options.effective_ssl_mode() {
         SslMode::VerifyIdentity => builder.with_root_certificates(roots).with_no_client_auth(),
         SslMode::VerifyCa => {
             let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())

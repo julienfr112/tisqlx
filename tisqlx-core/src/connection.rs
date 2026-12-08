@@ -86,7 +86,8 @@ enum Phase {
 
 enum Msg {
     Done(OkPacket),
-    Columns(Vec<ColumnDefinition>),
+    /// The raw definition packets: decoded by the caller unless they match a cached statement's.
+    Columns(Vec<Vec<u8>>),
     Row(Vec<u8>),
 }
 
@@ -180,9 +181,9 @@ impl TiConnection {
     }
 
     /// Try `targets` in order until one connects; each attempt gets an even share of
-    /// `connect_timeout` (the last one, whatever is left). Only network errors and a server
-    /// that is full (1040) move on to the next target: anything else (bad password, not
-    /// TiDB...) would fail on every one of them.
+    /// `connect_timeout` (the last one, whatever is left). Only what is wrong with that one
+    /// server moves on to the next target (see `is_host_specific`): anything else (bad
+    /// password, not TiDB...) would fail on every one of them.
     /// `report(i, ok)` is called after each attempt. Returns the connection and its target index.
     pub(crate) async fn connect_any(
         options: &ConnectOptions,
@@ -240,7 +241,16 @@ impl TiConnection {
         };
         let mut stream = PacketStream::new(socket);
 
-        let handshake = Handshake::decode(&stream.recv_packet().await?)?;
+        // A garbled first packet means this server (or a proxy in front of it) is broken: an I/O
+        // error, so that connecting moves on to the next host. Later protocol errors (an
+        // unsupported auth plugin...) would happen on every host, and stay protocol errors.
+        let first = stream.recv_packet().await.and_then(|p| Handshake::decode(&p));
+        let handshake = first.map_err(|e| match e {
+            Error::Protocol(msg) => {
+                Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("invalid handshake: {msg}")))
+            }
+            other => other,
+        })?;
         log::debug!(
             "server handshake: version={:?} capabilities={:#x} plugin={:?}",
             handshake.server_version,
@@ -278,7 +288,7 @@ impl TiConnection {
         capabilities &= handshake.capabilities;
 
         let server_tls = handshake.capabilities & caps::SSL != 0;
-        let want_tls = match options.ssl_mode {
+        let want_tls = match options.effective_ssl_mode() {
             SslMode::Disabled => false,
             SslMode::Preferred => server_tls,
             _ if !server_tls => return Err(Error::Tls("server does not support TLS".into())),
@@ -441,6 +451,12 @@ impl TiConnection {
     /// `true` if the server reports an open transaction on this session.
     pub fn in_transaction(&self) -> bool {
         self.status & status::IN_TRANS != 0
+    }
+
+    /// A transaction is open, server-side or as a [`Transaction`](crate::Transaction) (whose
+    /// server transaction may have been ended by DDL).
+    pub(crate) fn in_any_transaction(&self) -> bool {
+        self.transaction_depth > 0 || self.in_transaction()
     }
 
     /// `true` if the connection is unusable: an operation was cancelled while waiting for the
@@ -693,12 +709,12 @@ impl TiConnection {
                             if n > MAX_COLUMNS {
                                 return Err(Error::protocol(format!("invalid column count {n}")));
                             }
-                            let mut defs = Vec::with_capacity(n);
+                            let mut raw = Vec::with_capacity(n);
                             for _ in 0..n {
-                                defs.push(ColumnDefinition::decode(&self.recv().await?)?);
+                                raw.push(self.recv().await?);
                             }
                             self.phase = if self.deprecate_eof() { Phase::Rows } else { Phase::ColumnsEof };
-                            return Ok(Msg::Columns(defs));
+                            return Ok(Msg::Columns(raw));
                         }
                     }
                 }
@@ -736,22 +752,22 @@ impl TiConnection {
             return Err(self.err_packet(&packet));
         }
         let ok = PrepareOk::decode(&packet)?;
-        let params = self.recv_definitions(ok.params).await?;
-        let columns = self.recv_definitions(ok.columns).await?;
+        let params = ResultColumns::decode(self.recv_definitions(ok.params).await?)?.columns;
+        let columns = ResultColumns::decode(self.recv_definitions(ok.columns).await?)?;
         self.phase = Phase::Idle;
-        Ok(StatementInfo { id: ok.statement_id, params, columns: Arc::new(ResultColumns::new(columns)) })
+        Ok(StatementInfo { id: ok.statement_id, params, columns: Arc::new(columns) })
     }
 
-    /// `n` column definitions of a PREPARE response, then the EOF (unless DEPRECATE_EOF).
-    async fn recv_definitions(&mut self, n: u16) -> Result<Vec<ColumnDefinition>> {
-        let mut defs = Vec::with_capacity(n as usize);
+    /// The `n` raw definition packets of a PREPARE response, then the EOF (unless DEPRECATE_EOF).
+    async fn recv_definitions(&mut self, n: u16) -> Result<Vec<Vec<u8>>> {
+        let mut raw = Vec::with_capacity(n as usize);
         for _ in 0..n {
-            defs.push(ColumnDefinition::decode(&self.stream.recv_packet().await?)?);
+            raw.push(self.stream.recv_packet().await?);
         }
         if n > 0 && !self.deprecate_eof() {
             self.stream.recv_packet().await?;
         }
-        Ok(defs)
+        Ok(raw)
     }
 
     async fn prepare_cached(&mut self, sql: &str, use_cache: bool) -> Result<Arc<StatementInfo>> {
@@ -837,7 +853,7 @@ where
         use_cache,
         format: None,
         cached: None,
-        columns: Arc::new(ResultColumns::new(Vec::new())),
+        columns: Arc::new(ResultColumns::new(Vec::new(), Vec::new())),
         retried: false,
         yielded: false,
         finished: false,
@@ -928,11 +944,27 @@ impl<C: DerefMut<Target = TiConnection>> Run<'_, C> {
                         last_insert_id: ok.last_insert_id,
                     })));
                 }
-                Msg::Columns(defs) => {
+                Msg::Columns(raw) => {
+                    // Reuse only identical metadata: flags (UNSIGNED) and charset (binary)
+                    // matter for decoding. Comparing the bytes skips decoding on a cache hit.
                     self.columns = match &self.cached {
-                        // Reuse only identical metadata: flags (UNSIGNED) and charset (binary) matter for decoding.
-                        Some(c) if c.columns == defs => c.clone(),
-                        _ => Arc::new(ResultColumns::new(defs)),
+                        Some(c) if c.raw == raw => c.clone(),
+                        _ => {
+                            let fresh = Arc::new(ResultColumns::decode(raw)?);
+                            // The result's metadata, not the PREPARE answer's, is what the next
+                            // execute will match (TiDB may encode the two differently).
+                            if self.cached.is_some()
+                                && let Some((stmt, _)) = conn.cache.map.get_mut(&*self.sql)
+                            {
+                                *stmt = Arc::new(StatementInfo {
+                                    id: stmt.id,
+                                    params: stmt.params.clone(),
+                                    columns: fresh.clone(),
+                                });
+                                self.cached = Some(fresh.clone());
+                            }
+                            fresh
+                        }
                     };
                 }
                 Msg::Row(payload) => {
@@ -999,10 +1031,14 @@ impl fmt::Display for Target {
 }
 
 /// Whether a connect error is about that server only, so the next one is worth trying.
+/// A connection error that another server may not have: a network error (a garbled
+/// handshake counts as one, see `establish`), a server that is full or shutting down, or a
+/// TiDB too old for tisqlx (one not yet upgraded, during a rolling upgrade).
 fn is_host_specific(e: &Error) -> bool {
+    use crate::error::codes::{NORMAL_SHUTDOWN, SERVER_SHUTDOWN, TOO_MANY_CONNECTIONS};
     match e {
-        Error::Io(_) => true,
-        Error::Database(e) => e.code == crate::error::codes::TOO_MANY_CONNECTIONS,
+        Error::Io(_) | Error::UnsupportedTiDb(_) => true,
+        Error::Database(e) => matches!(e.code, TOO_MANY_CONNECTIONS | SERVER_SHUTDOWN | NORMAL_SHUTDOWN),
         _ => false,
     }
 }
@@ -1018,7 +1054,7 @@ pub(crate) fn check_connect_timeout(options: &ConnectOptions) -> Result<()> {
 /// and over TLS that doesn't verify the certificate only when enabled, since a man in the
 /// middle could then ask for it.
 fn check_cleartext_allowed(options: &ConnectOptions, is_tls: bool) -> Result<()> {
-    let verified = is_tls && matches!(options.ssl_mode, SslMode::VerifyCa | SslMode::VerifyIdentity);
+    let verified = is_tls && matches!(options.effective_ssl_mode(), SslMode::VerifyCa | SslMode::VerifyIdentity);
     if options.socket.is_some() || verified || (is_tls && options.enable_cleartext_plugin) {
         return Ok(());
     }

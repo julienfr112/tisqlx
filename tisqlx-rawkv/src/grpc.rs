@@ -69,3 +69,59 @@ where
         .map(tonic::Response::into_inner)
         .map_err(grpc_err)
 }
+
+/// The request never reached a working server: refused connection, timeout (tonic's request
+/// timeout ends the call as `Cancelled`), broken stream, or a PD follower's "not leader".
+/// Other codes are the server's answer to the request itself, and a retry gets the same one.
+pub(crate) fn is_transport_failure(status: &tonic::Status) -> bool {
+    match status.code() {
+        tonic::Code::Unavailable | tonic::Code::DeadlineExceeded | tonic::Code::Cancelled => true,
+        // tonic reports a connection error it cannot classify (a reset, a GOAWAY) as `Unknown`
+        // with that error as source; an `Unknown` the server sent has none.
+        tonic::Code::Unknown => std::error::Error::source(status).is_some(),
+        _ => false,
+    }
+}
+
+/// A message over a gRPC size limit: TiKV's (grpc-core) `ResourceExhausted` "larger than
+/// max", or tonic's own `OutOfRange` "message length too large". `ResourceExhausted` alone can
+/// also be a memory quota, hence the message.
+pub(crate) fn is_too_large(status: &tonic::Status) -> bool {
+    let msg = status.message().to_ascii_lowercase();
+    match status.code() {
+        tonic::Code::ResourceExhausted => msg.contains("larger than max"),
+        tonic::Code::OutOfRange => msg.contains("message length too large"),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tonic::{Code, Status};
+
+    #[test]
+    fn transport_failures() {
+        assert!(is_transport_failure(&Status::unavailable("not leader")));
+        assert!(is_transport_failure(&Status::cancelled("Timeout expired")));
+        assert!(is_transport_failure(&Status::deadline_exceeded("")));
+        let reset = Status::from_error(Box::new(std::io::Error::from(std::io::ErrorKind::ConnectionReset)));
+        assert_eq!(reset.code(), Code::Unknown);
+        assert!(is_transport_failure(&reset), "a connection error tonic cannot classify");
+        // The server's answers: retrying gets the same one.
+        assert!(!is_transport_failure(&Status::unknown("panic in handler")));
+        assert!(!is_transport_failure(&Status::failed_precondition("mismatch cluster id")));
+        assert!(!is_transport_failure(&Status::invalid_argument("bad key")));
+        assert!(!is_transport_failure(&Status::resource_exhausted("Sent message larger than max (1 vs. 0)")));
+    }
+
+    #[test]
+    fn too_large() {
+        assert!(is_too_large(&Status::resource_exhausted("Sent message larger than max (12583000 vs. 10485760)")));
+        assert!(is_too_large(&Status::resource_exhausted("Received message larger than max (5 vs. 4)")));
+        assert!(is_too_large(&Status::out_of_range("Error, decoded message length too large: found 9 bytes")));
+        assert!(!is_too_large(&Status::resource_exhausted("Error, decoded message length too large")));
+        assert!(!is_too_large(&Status::resource_exhausted("memory quota exceeded")));
+        assert!(!is_too_large(&Status::unavailable("Sent message larger than max")));
+    }
+}

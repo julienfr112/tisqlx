@@ -116,6 +116,20 @@ async fn a_failed_batch_reports_what_was_written() {
     assert!(w.finish().await.is_err());
     drop(w);
     assert_eq!(count(&mut conn, "SELECT COUNT(*) FROM t").await, 11, "batch 1 plus the pre-existing row");
+
+    // `execute` reports the committed rows in its error.
+    conn.execute_raw("DELETE FROM t WHERE id <> 15").await.unwrap();
+    let e = BulkInsert::new("t", &["id"]).max_rows(10).execute(&mut conn, (1..=30i64).map(|i| (i,))).await.unwrap_err();
+    assert!(matches!(&e, Error::BulkPartial { rows_written: 10, .. }), "{e}");
+    assert_eq!(e.as_database_error().map(|d| d.code), Some(1062));
+    // In a transaction nothing is committed: the plain error.
+    let mut tx = conn.begin().await.unwrap();
+    let e = BulkInsert::new("t", &["id"])
+        .max_rows(10)
+        .execute(&mut tx, (101..=130i64).chain([15]).map(|i| (i,)))
+        .await
+        .unwrap_err();
+    assert!(matches!(&e, Error::Database(d) if d.code == 1062), "{e}");
 }
 
 #[tokio::test]

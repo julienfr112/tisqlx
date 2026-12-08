@@ -110,6 +110,32 @@ jobs:
             ~/.tiup/data/**/*.log
           if-no-files-found: ignore
 
+  # RawKV failover (leader transfers, a stopped store) against PD + 3 TiKV: nightly, like `cluster`.
+  rawkv-failover:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install tiup
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://tiup-mirrors.pingcap.com/install.sh | sh
+          echo "$HOME/.tiup/bin" >> "$GITHUB_PATH"
+      - name: Download the RawKV binaries
+        run: scripts/tidb.sh rawkv-install
+      - run: make db-rawkv3
+      - run: make test-rawkv-failover
+      - name: RawKV failover logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rawkv-failover-logs
+          path: |
+            target/rawkv-*/playground.log
+            ~/.tiup/data/**/*.log
+          if-no-files-found: ignore
+
   audit:
     runs-on: ubuntu-latest
     steps:

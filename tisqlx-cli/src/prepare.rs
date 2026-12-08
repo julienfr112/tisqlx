@@ -56,6 +56,17 @@ fn names_packages(args: &[String]) -> bool {
     args.iter().any(|a| a.starts_with("--package") || (a.starts_with("-p") && !a.starts_with("--")))
 }
 
+/// Whether the user's arguments choose the cargo features.
+fn selects_features(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        a == "-F"
+            || a.starts_with("--features")
+            || a == "--all-features"
+            || a == "--no-default-features"
+            || (a.starts_with("-F") && a.len() > 2)
+    })
+}
+
 /// Whether the user's arguments restrict the check to some workspace members.
 fn selects_packages(args: &[String]) -> bool {
     names_packages(args) || args.iter().any(|a| a.starts_with("--exclude"))
@@ -129,6 +140,8 @@ fn metadata(args: &[String]) -> anyhow::Result<Workspace> {
     Ok(Workspace { root, target_dir, users })
 }
 
+/// The offline data files in `dir`, by name. Line endings are normalized: a Windows checkout
+/// (`core.autocrlf`) must not make every file look changed.
 fn read_data(dir: &Path) -> anyhow::Result<BTreeMap<String, String>> {
     let mut map = BTreeMap::new();
     let Ok(entries) = std::fs::read_dir(dir) else { return Ok(map) };
@@ -136,7 +149,7 @@ fn read_data(dir: &Path) -> anyhow::Result<BTreeMap<String, String>> {
         let path = entry?.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
         if tisqlx_core::offline::is_file_name(&name) {
-            map.insert(name, std::fs::read_to_string(&path)?);
+            map.insert(name, std::fs::read_to_string(&path)?.replace("\r\n", "\n"));
         }
     }
     Ok(map)
@@ -212,12 +225,19 @@ pub async fn run(opts: PrepareOpts) -> anyhow::Result<()> {
         for k in &diff.stale {
             eprintln!("stale:   {k}");
         }
+        if !diff.stale.is_empty() {
+            feature_hint(&opts.args);
+        }
         bail!("offline query data is out of date; run `tisqlx prepare`");
     }
 
     std::fs::create_dir_all(&data_dir)?;
     for name in &diff.stale {
         std::fs::remove_file(data_dir.join(name))?;
+    }
+    if !diff.stale.is_empty() {
+        eprintln!("removed {} queries no longer compiled", diff.stale.len());
+        feature_hint(&opts.args);
     }
     for (name, content) in &fresh {
         std::fs::write(data_dir.join(name), content)?;
@@ -230,12 +250,35 @@ pub async fn run(opts: PrepareOpts) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Queries behind a feature that is off are not compiled, so they look stale.
+fn feature_hint(args: &[String]) {
+    if !selects_features(args) {
+        eprintln!(
+            "note: queries compiled only with non-default features count as unused; \
+             pass the features after `--` (e.g. `tisqlx prepare -- --all-features`)"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn line_endings_do_not_make_data_stale() {
+        let dir = std::env::temp_dir().join(format!("tisqlx_prepare_crlf_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = format!("query-{}.json", "0".repeat(64));
+        std::fs::write(dir.join(&name), "{\r\n  \"a\": 1\r\n}\r\n").unwrap();
+        let existing = read_data(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(existing.len(), 1, "the file is offline data");
+        let fresh = BTreeMap::from([(name, "{\n  \"a\": 1\n}\n".to_owned())]);
+        assert_eq!(diff(&existing, &fresh, false), Diff::default());
     }
 
     #[test]
@@ -257,6 +300,11 @@ mod tests {
         assert!(selects_packages(&args(&["--package=app"])));
         assert!(selects_packages(&args(&["--exclude", "app"])));
         assert!(!selects_packages(&args(&["--all-features", "--profile", "x"])));
+        assert!(selects_features(&args(&["--all-features"])));
+        assert!(selects_features(&args(&["-F", "a"])));
+        assert!(selects_features(&args(&["-Fa"])));
+        assert!(selects_features(&args(&["--features=a,b"])));
+        assert!(!selects_features(&args(&["-p", "app", "--frozen"])));
     }
 
     #[test]
