@@ -298,7 +298,7 @@ List them in the URL (`tidb://user@tidb-0:4000,tidb-1:4000,tidb-2/db`; hosts wit
 use 4000) or with `ConnectOptions::hosts`.
 
 - **Balancing:** a `Pool` opens each new connection on the server with the fewest of its
-  connections.
+  connections, counting those being opened (connections opened at once spread too).
 - **Failover:** a server that fails to connect is tried last for a while (1 s, doubling up to
   30 s), so it is only used when every other server fails too.
 - **Timeouts:** each attempt gets its share of `connect-timeout`, so an unresponsive server

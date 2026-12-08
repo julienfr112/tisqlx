@@ -314,7 +314,8 @@ impl PoolInner {
             // `connect_timeout` bounds the whole open, name resolution included.
             let o = &self.connect_options;
             tokio::time::timeout(o.connect_timeout, async {
-                let plan = self.balancer.plan(self.targets().await);
+                // `_opening` counts this connection on the first server until it is open.
+                let (plan, _opening) = self.balancer.plan(self.targets().await);
                 let (raw, i) = TiConnection::connect_any(o, &plan, |i, ok| self.balancer.report(&plan[i], ok)).await?;
                 Ok::<_, Error>((raw, Some(self.balancer.slot(&plan[i]))))
             })
