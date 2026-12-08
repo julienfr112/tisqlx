@@ -195,6 +195,8 @@ were fixed by inspection only.
 - **The clear-text password plugin needs a safe channel.** `mysql_clear_password` is answered
   over a Unix socket or verified TLS, over unverified TLS only with `enable-cleartext-plugin`,
   and never over plain TCP: unit `cleartext_needs_a_socket_verified_tls_or_an_opt_in`.
+- **Migration checksums ignore line endings,** and checksums recorded before (from the raw
+  bytes) still match: unit `line_endings_do_not_change_the_checksum`.
 **Macros and offline data**
 - **Tuple `FromRow` fields count only the columns read:** a `skip` or `flatten` field no longer
   shifts the next fields' positions: `tisqlx/tests/macros.rs`

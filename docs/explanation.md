@@ -58,7 +58,8 @@ Around that, the migrator defends its bookkeeping against the migration's own SQ
   database, so several instances of an application starting together don't apply the same
   migration twice.
 - **Applied files don't change.** The checksum of each file is recorded; a later run fails if
-  an applied file was edited.
+  an applied file was edited. Line endings don't count: a file checked out with CRLF on
+  Windows and LF elsewhere has one checksum.
 - **The session is put back.** After each migration the connection returns to its original
   database, so a `USE` in one file reaches neither the next file nor the bookkeeping. A
   migration that leaves a transaction open fails, and that transaction is rolled back, rather

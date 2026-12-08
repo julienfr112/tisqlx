@@ -395,7 +395,7 @@ pub async fn info(source: &Path, connect: &ConnectOpts) -> anyhow::Result<()> {
                 dirty.push(v);
                 "DIRTY"
             }
-            (Some(l), Some(a)) if *l.checksum != *a.checksum => "checksum mismatch",
+            (Some(l), Some(a)) if !l.checksum_matches(&a.checksum) => "checksum mismatch",
             (Some(_), Some(_)) => "applied",
             (None, Some(_)) => "applied (missing locally)",
             (Some(_), None) => "pending",
