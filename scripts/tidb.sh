@@ -14,11 +14,19 @@
 # CLUSTER_DB, CLUSTER_KV and CLUSTER_TIFLASH change the topology: `make bench-cluster`
 # uses 1 TiDB and 3 TiKV (3 replicas, as in production), no TiFlash, at offset 20000.
 #
+#   scripts/tidb.sh cluster-stop-db N | cluster-start-db N
+#
+# Stop TiDB node N (0-based) of the cluster with SIGKILL, and start it again with the same
+# command line (the playground does not restart it); for the node restart test.
+#
 #   scripts/tidb.sh rawkv-install | rawkv-up | rawkv-down | rawkv-pd
+#   scripts/tidb.sh rawkv-stop-kv PORT | rawkv-start-kv PORT
 #
 # `rawkv-up` starts the RawKV tier: a TiKV-only playground (1 PD, 1 TiKV, no TiDB) at port
 # offset $RAWKV_PORT_OFFSET (30000), with `storage.enable-ttl` so TTLs can be tested. That
 # setting (API V1TTL) is for RawKV-only clusters (kvproto: "only available to RawKV").
+# RAWKV_KV sets the number of TiKV: `make db-rawkv3` runs 3 at offset 35000 for the failover
+# tests, which stop and restart the TiKV listening on PORT as above.
 #
 # `cluster-install` and `rawkv-install` download the tiup components up front, retrying: the
 # tiup mirror now and then serves a root.json that fails signature checks ("no trusted root in
@@ -193,7 +201,69 @@ cluster_install() {
   tiup_retry install playground "tidb:$TIDB_VERSION" "pd:$TIDB_VERSION" "tikv:$TIDB_VERSION" "tiflash:$TIDB_VERSION"
 }
 
+# Stops (SIGKILL, as in a crash) the server whose command line is a path ending in "$2 ..." and
+# saves its command line and working directory under $1, for `restart_proc`. The playground
+# notices ("quit") but keeps the rest of the cluster running.
+stop_proc() {
+  local state="$1" pattern="$2" pid
+  pid="$(pgrep -f -- "^[^ ]*$pattern " | head -1 || true)"
+  [ -n "$pid" ] || { echo "no process matches '$pattern'" >&2; return 1; }
+  mkdir -p "$state"
+  cat "/proc/$pid/cmdline" >"$state/cmdline"
+  readlink "/proc/$pid/cwd" >"$state/cwd"
+  rm -f "$state/pid"
+  kill -9 "$pid"
+  for _ in $(seq 1 40); do kill -0 "$pid" 2>/dev/null || return 0; sleep 0.25; done
+  echo "process $pid did not exit" >&2
+  return 1
+}
+
+# Starts a process stopped by `stop_proc` again, with the same command line (same ports and data
+# directory). It is no longer the playground's child: its pid goes in $1/pid for the `*-down`
+# actions to stop it.
+restart_proc() {
+  local state="$1" pattern="$2" args=()
+  [ -f "$state/cmdline" ] || { echo "nothing stopped in $state" >&2; return 1; }
+  if pgrep -f -- "^[^ ]*$pattern " >/dev/null; then return 0; fi
+  mapfile -d '' args <"$state/cmdline"
+  (cd "$(cat "$state/cwd")" || exit 1; nohup "${args[@]}" >/dev/null 2>&1 & echo $! >"$state/pid")
+}
+
+# Stops the processes `restart_proc` started under the directory $1.
+# SIGKILL: the playground deletes their data next, and a TiKV left without its PD can hang
+# on SIGTERM.
+stop_restarted() {
+  local f pid
+  for f in "$1"/restarted-*/pid; do
+    [ -f "$f" ] || continue
+    pid="$(cat "$f")"
+    kill -9 "$pid" 2>/dev/null || continue
+    for _ in $(seq 1 40); do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
+  done
+  rm -rf "$1"/restarted-*
+}
+
+# TiDB node $1 (0-based) of the cluster tier, on port 4000 + $1 + offset.
+cluster_db_port() { echo $((4000 + ${1:?TiDB node number} + CLUSTER_PORT_OFFSET)); }
+
+cluster_stop_db() {
+  stop_proc "$CLUSTER_STATE/restarted-db-$1" "tidb-server -P $(cluster_db_port "$1")"
+}
+
+# Waits until the node answers on its status port (10080 + $1 + offset), as `cluster-up` does.
+cluster_start_db() {
+  restart_proc "$CLUSTER_STATE/restarted-db-$1" "tidb-server -P $(cluster_db_port "$1")"
+  local status=$((10080 + $1 + CLUSTER_PORT_OFFSET))
+  for _ in $(seq 1 120); do
+    if curl -sf "http://127.0.0.1:$status/status" >/dev/null; then return 0; fi
+    sleep 0.5
+  done
+  echo "TiDB node $1 did not come back" >&2
+  return 1
+}
+
 cluster_down() {
+  stop_restarted "$CLUSTER_STATE"
   if [ -f "$CLUSTER_STATE/playground.pid" ]; then
     local pid
     pid="$(cat "$CLUSTER_STATE/playground.pid")"
@@ -206,13 +276,16 @@ cluster_down() {
 }
 
 RAWKV_PORT_OFFSET="${RAWKV_PORT_OFFSET:-30000}"
+RAWKV_KV="${RAWKV_KV:-1}"
 RAWKV_STATE="$ROOT/target/rawkv-$RAWKV_PORT_OFFSET"
 
 rawkv_pd() { echo "127.0.0.1:$((2379 + RAWKV_PORT_OFFSET))"; }
 
-# Ready once PD lists the TiKV store as Up and has a region for it.
+# Ready once PD lists every TiKV store as Up and has a region.
 rawkv_ready() {
-  curl -sf "http://$(rawkv_pd)/pd/api/v1/stores" | grep -q '"state_name": *"Up"' || return 1
+  local up
+  up=$(curl -sf "http://$(rawkv_pd)/pd/api/v1/stores" | grep -o '"state_name": *"Up"' | wc -l)
+  [ "$up" -ge "$RAWKV_KV" ] || return 1
   curl -sf "http://$(rawkv_pd)/pd/api/v1/regions/count" | grep -q '"count": *[1-9]'
 }
 
@@ -222,7 +295,7 @@ rawkv_install() {
 
 rawkv_up() {
   if rawkv_ready; then echo "RawKV cluster already running: PD $(rawkv_pd)"; return 0; fi
-  for p in 2379 2380 20160 20180; do
+  for p in 2379 2380 $(seq 20160 $((20159 + RAWKV_KV))) $(seq 20180 $((20179 + RAWKV_KV))); do
     if port_busy $((p + RAWKV_PORT_OFFSET)); then
       echo "port $((p + RAWKV_PORT_OFFSET)) is in use; set RAWKV_PORT_OFFSET to another value" >&2
       exit 1
@@ -234,7 +307,7 @@ rawkv_up() {
 api-version = 1
 enable-ttl = true
 TOML
-  nohup tiup playground "$TIDB_VERSION" --mode tikv-slim --kv 1 --pd 1 --without-monitor \
+  nohup tiup playground "$TIDB_VERSION" --mode tikv-slim --kv "$RAWKV_KV" --pd 1 --without-monitor \
     --kv.config "$RAWKV_STATE/tikv.toml" --port-offset "$RAWKV_PORT_OFFSET" \
     >"$RAWKV_STATE/playground.log" 2>&1 &
   echo $! >"$RAWKV_STATE/playground.pid"
@@ -243,7 +316,24 @@ TOML
   return 1
 }
 
+# The TiKV store of the RawKV tier listening on port $1 (as in PD's store list).
+rawkv_stop_kv() {
+  stop_proc "$RAWKV_STATE/restarted-kv-${1:?TiKV port}" "tikv-server --addr=127.0.0.1:$1"
+}
+
+# Returns once PD lists every store as Up again.
+rawkv_start_kv() {
+  restart_proc "$RAWKV_STATE/restarted-kv-${1:?TiKV port}" "tikv-server --addr=127.0.0.1:$1"
+  for _ in $(seq 1 60); do
+    if rawkv_ready; then return 0; fi
+    sleep 1
+  done
+  echo "TiKV on port $1 did not come back" >&2
+  return 1
+}
+
 rawkv_down() {
+  stop_restarted "$RAWKV_STATE"
   if [ -f "$RAWKV_STATE/playground.pid" ]; then
     local pid
     pid="$(cat "$RAWKV_STATE/playground.pid")"
@@ -262,10 +352,14 @@ case "${1:-}" in
   cluster-up) cluster_up ;;
   cluster-down) cluster_down ;;
   cluster-urls) cluster_urls ;;
+  cluster-stop-db) cluster_stop_db "${2:-}" ;;
+  cluster-start-db) cluster_start_db "${2:-}" ;;
   cluster-url) cluster_url ;;
   rawkv-install) rawkv_install ;;
   rawkv-up) rawkv_up ;;
   rawkv-down) rawkv_down ;;
   rawkv-pd) rawkv_pd ;;
-  *) echo "usage: $0 up|down|status|url|cluster-install|cluster-up|cluster-down|cluster-urls|cluster-url|rawkv-install|rawkv-up|rawkv-down|rawkv-pd" >&2; exit 2 ;;
+  rawkv-stop-kv) rawkv_stop_kv "${2:-}" ;;
+  rawkv-start-kv) rawkv_start_kv "${2:-}" ;;
+  *) echo "usage: $0 up|down|status|url|cluster-install|cluster-up|cluster-down|cluster-urls|cluster-url|cluster-stop-db N|cluster-start-db N|rawkv-install|rawkv-up|rawkv-down|rawkv-pd|rawkv-stop-kv PORT|rawkv-start-kv PORT" >&2; exit 2 ;;
 esac

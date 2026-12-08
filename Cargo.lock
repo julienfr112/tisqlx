@@ -1487,6 +1487,7 @@ dependencies = [
  "h2",
  "log",
  "prost",
+ "serde_json",
  "thiserror",
  "tokio",
  "tonic",

@@ -15,6 +15,8 @@
 #   make test-cluster   tests that need the real cluster; db-cluster-down stops it
 #   make db-rawkv       start the RawKV tier (tiup playground: PD + TiKV only, TTL enabled)
 #   make test-rawkv     the tisqlx-rawkv tests against it; db-rawkv-down stops it
+#   make db-rawkv3      start the RawKV failover tier (PD + 3 TiKV, offset 35000)
+#   make test-rawkv-failover  leader transfers and a stopped store against it; db-rawkv3-down stops it
 #   make bench          throughput against the test DB (10 connections, 10 s per workload)
 #   make bench-cluster  the same on a production-shaped playground (1 TiDB, 3 TiKV), started and stopped
 #
@@ -33,7 +35,7 @@ LIVE_ENV := TISQLX_TEST_URL=$(TEST_URL) TISQLX_TEST_SOCKET="$(TEST_SOCKET)" TISQ
 	TISQLX_TEST_SSL_CA=$(CURDIR)/target/tidb/tls/ca.pem \
 	DATABASE_URL=$(MACROS_URL) TISQLX_OFFLINE=false
 
-.PHONY: help doc bench bench-cluster db-up db-down db-cluster db-cluster-down test-cluster db-rawkv db-rawkv-down test-rawkv fmt lint test-unit test test-live macros-db prepare prepare-check msrv audit coverage ci
+.PHONY: help doc bench bench-cluster db-up db-down db-cluster db-cluster-down test-cluster db-rawkv db-rawkv-down test-rawkv db-rawkv3 db-rawkv3-down test-rawkv-failover fmt lint test-unit test test-live macros-db prepare prepare-check msrv audit coverage ci
 
 help:
 	@sed -n 's/^#   \(make .*\)/\1/p' Makefile
@@ -65,6 +67,19 @@ db-rawkv-down:
 test-rawkv:
 	TISQLX_TEST_RAWKV_PD=$$(scripts/tidb.sh rawkv-pd) TISQLX_TEST_REQUIRE_RAWKV=1 \
 		cargo test -p tisqlx-rawkv -- --include-ignored
+
+# RawKV failover: 3 TiKV (3 replicas) so a region survives a stopped store. Its tests move
+# leaders and stop and restart a store, so it is a cluster of its own, at port offset 35000.
+RAWKV3 := RAWKV_PORT_OFFSET=35000 RAWKV_KV=3
+db-rawkv3:
+	$(RAWKV3) scripts/tidb.sh rawkv-up
+
+db-rawkv3-down:
+	$(RAWKV3) scripts/tidb.sh rawkv-down
+
+test-rawkv-failover:
+	TISQLX_TEST_RAWKV3_PD=$$($(RAWKV3) scripts/tidb.sh rawkv-pd) TISQLX_TEST_REQUIRE_RAWKV3=1 \
+		cargo test -p tisqlx-rawkv --test failover -- --include-ignored --nocapture
 
 fmt:
 	cargo fmt --all
