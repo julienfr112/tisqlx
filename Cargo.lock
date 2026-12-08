@@ -1409,7 +1409,7 @@ dependencies = [
 
 [[package]]
 name = "tisqlx"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "bigdecimal",
@@ -1426,7 +1426,7 @@ dependencies = [
 
 [[package]]
 name = "tisqlx-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "tisqlx-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bigdecimal",
  "futures-core",
@@ -1463,7 +1463,7 @@ dependencies = [
 
 [[package]]
 name = "tisqlx-macros"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bigdecimal",
  "dotenvy",
@@ -1481,7 +1481,7 @@ dependencies = [
 
 [[package]]
 name = "tisqlx-rawkv"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "futures-util",
  "h2",

@@ -31,7 +31,7 @@ nothing else.
 
 ```toml
 [dependencies]
-tisqlx = "0.3"
+tisqlx = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 ```
 

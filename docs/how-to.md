@@ -374,7 +374,7 @@ messages are written by hand from kvproto's release-8.5).
 
 ```toml
 [dependencies]
-tisqlx-rawkv = "0.3"
+tisqlx-rawkv = "0.4"
 ```
 
 ```rust
